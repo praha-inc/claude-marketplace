@@ -13,7 +13,7 @@
  * caller, such as a later job that holds the token to write with. Without it, the session
  * goes to a new temporary directory and the skill publishes it itself.
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,11 +21,11 @@ import { parseArgs } from 'node:util';
 
 import { detect, detectedKeys } from './detect.ts';
 import { reconcile } from './reconcile.ts';
-import { currentRepository, decodeMarker, errorMessage, ghJson, git, SESSION_DIRECTORY_PREFIX, writeSession } from './shared.ts';
+import { actionFiles, currentRepository, decodeMarker, errorMessage, ghJson, git, gitRaw, SESSION_DIRECTORY_PREFIX, writeSession } from './shared.ts';
 
 import type { Detection } from './detect.ts';
 import type { KnownPullRequest } from './reconcile.ts';
-import type { Action, Session } from './shared.ts';
+import type { Action, OpenAction, Session } from './shared.ts';
 
 /** How many closed pull requests are read to find isolated ones that were turned down. */
 const CLOSED_LIMIT = 200;
@@ -80,6 +80,26 @@ const detectOnBase = async (directory: string, baseSha: string): Promise<Detecti
   }
 };
 
+/**
+ * Saves what an isolated pull request holds besides its update, for work.ts to put back
+ * once the update is applied to the base branch again. Its first commit is the update, and
+ * everything after it is the changes that make the update pass.
+ */
+const carryFix = (directory: string, action: OpenAction, baseSha: string): void => {
+  git(['fetch', '--quiet', 'origin', `refs/heads/${action.branch}`]);
+  const head = git(['rev-parse', 'FETCH_HEAD']);
+  const [update, fix] = git(['rev-list', '--reverse', head, '--not', baseSha]).split('\n').filter((commit) => commit !== '');
+  if (update === undefined || fix === undefined) {
+    return;
+  }
+  const patch = gitRaw(['diff', '--binary', update, head]);
+  if (patch.trim() === '') {
+    return;
+  }
+  writeFileSync(actionFiles(directory, action.id).carried, patch);
+  action.fixMessage = git(['log', '-1', '--format=%s', fix]);
+};
+
 const describe = (action: Action): Record<string, unknown> => {
   if (action.type === 'open') {
     return {
@@ -120,6 +140,12 @@ const main = async (): Promise<number> => {
       remoteBranches: fetchRemoteBranches(),
       baseRef,
     });
+
+    for (const action of reconciliation.actions) {
+      if (action.type === 'open' && action.kind === 'isolated') {
+        carryFix(directory, action, baseSha);
+      }
+    }
 
     const session: Session = {
       tool: 'dependency-updater',

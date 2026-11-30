@@ -26,7 +26,7 @@ Pass `--output` and `--base` on when they were given with the command, and do no
 
 - `sessionDirectory`: the directory of this session, which every later command takes. It is `null` when there is nothing to do and nothing to hand on.
 - `publish`: `skill` when you publish the result in step 3, `caller` when something else does. It is `caller` exactly when `--output` was given.
-- `actions`: what has to be done. An action of type `open` creates a pull request, or rebuilds the branch of the one in `pullRequest`, and is the only type you prepare. It has an `id`, the `branch`, the `title` and its `updates`. The other types (`close`, `rebase`) need nothing from you.
+- `actions`: what has to be done. An action of type `open` creates a pull request, or rebuilds the branch of the one in `pullRequest`, and is the only type you prepare. It has an `id`, the `branch`, the `title`, its `updates` and a `kind`. Most are of kind `group`. One of kind `isolated` rebuilds a pull request that holds a single dependency and conflicts with the base branch: you prepare it the same way, and step 2 says what differs. The other types (`close`, `rebase`) need nothing from you.
 - `left`: groups that need something and are left alone, with the reason, such as a branch someone else pushed to.
 - `excluded`: updates kept out of their group because they are in an isolated pull request.
 - `ignored`, `skipped` and `problems`: what Renovate would do that this plugin does not, the dependencies Renovate did not look up, and the warnings it logged.
@@ -81,6 +81,8 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" verify <sessionDirectory> <id>
 
 It runs Renovate in the worktree. An update that was applied is no longer reported, so every update of the action must be gone. When it prints `"verified": false`, read `problems`, correct the files, and run it again. It names the update that is still reported, which usually means the declaration was changed in the wrong place or to the wrong value.
 
+For an action of kind `isolated`, the script then puts back the changes the pull request held besides its update, and prints `"carriedFix": true`. Those changes are someone's fix, checked when it was made: leave them exactly as they are, and do not run or change anything because of them. When it prints `"carriedFix": false`, they no longer apply to the base branch. Abandon the action with that as the reason. The pull request then stays as it is, for a person to bring up to date.
+
 `updatesRenovateDidNotReportBefore`, when it is there, lists updates that Renovate reports now and did not before. Renovate words an update differently once the file moved on, so this is often harmless, but check that you did not change a dependency you were not asked to.
 
 ### End
@@ -89,7 +91,7 @@ It runs Renovate in the worktree. An update that was applied is no longer report
 node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" end <sessionDirectory> <id>
 ```
 
-It saves the changes as a patch and removes the worktree. It refuses when files were changed after `verify`: undo them.
+It saves the changes as a patch and removes the worktree. For a group it refuses when files were changed after `verify`: undo them. For an action of kind `isolated`, the changes `verify` put back are saved as a second patch, under the subject they had.
 
 When an action cannot be prepared, because an update cannot be applied or does not verify after you corrected it, give the action up and say why, then go on with the next one. Do not leave part of a group out to make the rest pass.
 
@@ -111,4 +113,4 @@ Pass `--base` on when it was given with the command: the script publishes to the
 
 ## 4. Report
 
-Say what was done: the pull requests that were created, rebuilt or closed, with their URLs; the actions that were skipped, abandoned or failed, with the reason; and what was in `left`. Pass on the warnings as they are, such as a pull request that will not merge on its own because its commit holds more than its updates.
+Say what was done: the pull requests that were created, rebuilt or closed, with their URLs, and for a rebuilt one of kind `isolated` that its reviewer has to look at it again; the actions that were skipped, abandoned or failed, with the reason; and what was in `left`. Pass on the warnings as they are, such as a pull request that will not merge on its own because its commit holds more than its updates.

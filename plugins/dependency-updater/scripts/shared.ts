@@ -67,7 +67,10 @@ export type OpenAction = ActionBase & {
   updates: Update[];
   /** The pull request whose branch is rebuilt, or null to create one. */
   pullRequest: number | null;
-  /** The message of the commit that follows the update, when work.ts found changes for one. */
+  /**
+   * The message of the commit that follows the update: set by work.ts when it found changes
+   * for one, and by plan.ts when it rebuilds an isolated pull request that had such a commit.
+   */
   fixMessage: string | null;
 };
 
@@ -410,10 +413,12 @@ export const nextActionId = (session: Session): string => {
 };
 
 /** The files of an action in the directory of a session. */
-export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; notes: string; worktree: string } => {
+export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; carried: string; notes: string; worktree: string } => {
   return {
     patch: path.join(directory, `${id}.patch`),
     fixPatch: path.join(directory, `${id}.fix.patch`),
+    // What an isolated pull request holds besides its update, to put back when it is rebuilt.
+    carried: path.join(directory, `${id}.carried.patch`),
     notes: path.join(directory, `${id}.notes.md`),
     worktree: path.join(directory, 'worktrees', id),
   };

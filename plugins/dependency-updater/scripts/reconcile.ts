@@ -59,6 +59,8 @@ const sameUpdates = (marker: Marker, updates: Update[]): boolean => {
  *   version was closed without merging, which is how a person turns an update down.
  * - A group is left alone when someone else pushed to its branch, or when its branch
  *   belongs to something this plugin did not create.
+ * - An isolated pull request is rebuilt when it conflicts with the base branch, with the
+ *   same updates, and left alone when someone else pushed to it.
  */
 export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: Input): Reconciliation => {
   const result: Reconciliation = { actions: [], left: [], excluded: [] };
@@ -207,6 +209,37 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
       pullRequest: pullRequest.number,
       branch: pullRequest.headRefName,
       reason: 'Renovate no longer has updates for this group.',
+    });
+  }
+
+  // An isolated pull request keeps its version. It is only rebuilt to merge again: left to
+  // itself, it conflicts as soon as another update that changes the lock file is merged.
+  for (const pullRequest of openIsolated) {
+    const marker = pullRequest.marker as Marker;
+    if (pullRequest.mergeable !== 'CONFLICTING') {
+      continue;
+    }
+    if (pullRequest.headRefOid !== marker.head) {
+      result.left.push({
+        branch: pullRequest.headRefName,
+        pullRequest: pullRequest.number,
+        reason: 'The branch conflicts with the base branch, but someone else pushed to it, so the conflict is theirs to resolve.',
+      });
+      continue;
+    }
+    result.actions.push({
+      id: nextId(),
+      type: 'open',
+      kind: 'isolated',
+      status: 'pending',
+      note: 'The branch conflicts with the base branch. What it holds besides its update is put back unchanged.',
+      branch: pullRequest.headRefName,
+      title: marker.title,
+      labels: marker.labels,
+      automerge: false,
+      updates: marker.updates,
+      pullRequest: pullRequest.number,
+      fixMessage: null,
     });
   }
 

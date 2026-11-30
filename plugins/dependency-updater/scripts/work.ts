@@ -12,7 +12,8 @@
  *   request, and at the head of the pull request for one that fixes it.
  * - `verify` checks that the updates of an `open` action were applied, by asking Renovate
  *   again in the worktree: an update that was applied is no longer reported. The changes
- *   so far become the first patch, the one that only updates.
+ *   so far become the first patch, the one that only updates. For an isolated pull request
+ *   that is rebuilt, it then puts back what the pull request held besides its update.
  * - `end` saves whatever was changed after that as the second patch, the one that makes the
  *   update pass, and removes the worktree. Only an isolated pull request may have one.
  * - `abandon` gives the action up and says why.
@@ -154,10 +155,31 @@ const verify = async (directory: string, session: Session, action: OpenAction): 
   // Hooks are skipped: the commit never leaves the worktree.
   git([...LOCAL_IDENTITY, 'commit', '--quiet', '--no-verify', '--message', action.title], files.worktree);
 
+  // A pull request that is rebuilt gets back what it held besides its update, as it was.
+  const carries = existsSync(files.carried);
+  if (carries) {
+    const applied = run('git', ['apply', '--index', files.carried], { cwd: files.worktree });
+    if (applied.status !== 0) {
+      print({
+        verified: true,
+        action: action.id,
+        changedFiles: changed,
+        carriedFix: false,
+        problems: [
+          'The changes the pull request held besides its update no longer apply to the base branch. '
+          + 'Abandon the action and say so: the pull request stays as it is, for a person to bring up to date.',
+          applied.stderr.trim(),
+        ],
+      });
+      return 1;
+    }
+  }
+
   print({
     verified: true,
     action: action.id,
     changedFiles: changed,
+    ...(carries ? { carriedFix: true } : {}),
     ...(unexpected.length === 0 ? {} : { updatesRenovateDidNotReportBefore: unexpected }),
   });
   return 0;
@@ -175,6 +197,10 @@ const end = (directory: string, session: Session, action: OpenAction | FixAction
   }
 
   const changed = changedFiles(files.worktree);
+  if (action.type === 'open' && existsSync(files.carried) && changed.length === 0) {
+    process.stderr.write('The changes the pull request held besides its update are not in the worktree. Ending the action would drop them: abandon it instead.\n');
+    return 1;
+  }
   if (action.type === 'open' && action.kind === 'group' && 0 < changed.length) {
     process.stderr.write(
       `A group holds its updates and nothing else, but these files were changed after "verify": ${changed.join(', ')}. `
@@ -186,14 +212,17 @@ const end = (directory: string, session: Session, action: OpenAction | FixAction
     process.stderr.write(`Nothing is changed in ${files.worktree}. Abandon the action when there is nothing to fix.\n`);
     return 1;
   }
-  if (0 < changed.length && (fixMessage === undefined || fixMessage.trim() === '')) {
+  // A pull request that is rebuilt keeps the subject its changes had.
+  const message = (fixMessage ?? action.fixMessage ?? '').trim();
+  if (0 < changed.length && message === '') {
     process.stderr.write('Changes were made that are not part of the update. Name them with --fix-message, as the subject of their commit.\n');
     return 1;
   }
 
+  action.fixMessage = null;
   if (0 < changed.length) {
     writeFileSync(files.fixPatch, stagedPatch(files.worktree));
-    action.fixMessage = fixMessage?.trim() ?? null;
+    action.fixMessage = message;
   }
   action.status = 'prepared';
   writeSession(directory, session);
@@ -208,6 +237,7 @@ const abandon = (directory: string, session: Session, action: Action, reason: st
   removeWorktree(files.worktree);
   rmSync(files.patch, { force: true });
   rmSync(files.fixPatch, { force: true });
+  rmSync(files.carried, { force: true });
   action.status = 'failed';
   action.note = reason;
   writeSession(directory, session);

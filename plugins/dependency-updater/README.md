@@ -335,6 +335,8 @@ It does not read the content of a lock file, and an isolated pull request can ch
 
 While an isolated pull request is open, updates of that dependency of the same type stay out of their group. Merge it to finish the update. Close it without merging to turn that version down: it then stays out of the group, and the next version is tried in the group again.
 
+An isolated pull request conflicts with the base branch as soon as another update that changes the lock file is merged. The next update then rebuilds its branch: the update is applied to the base branch again, and the changes that made it pass are put back as they were, without being run or adapted. A comment says so, because the commits you may have read are replaced. When those changes no longer apply, or when someone else pushed to the branch, the pull request is left as it is.
+
 ## Notes
 
 - The plugin needs Node.js 24.22.3 or later, or 26.13.1 or later, which is what the version of Renovate it runs requires, and the [GitHub CLI](https://cli.github.com/) (`gh`), authenticated with access to the repository. Renovate is fetched with `npx` on each run, which downloads about 350 MB the first time.
@@ -343,7 +345,7 @@ While an isolated pull request is open, updates of that dependency of the same t
 - The grouping, titles, labels and auto-merge setting are read from messages Renovate logs, which it does not promise to keep. The plugin therefore runs a pinned version of Renovate, and fails when Renovate reports updates and the log names no branch for them, or when Renovate gave the repository up, instead of deciding there is nothing to update. `DEPENDENCY_UPDATER_RENOVATE_VERSION` overrides the version.
 - Renovate decides from the history whether titles follow Conventional Commits, but not when it runs locally. The plugin makes that decision itself: when at least half of the last twenty commits have a prefix such as `deps:`, it tells Renovate to use one. A `semanticCommits` setting in your configuration takes precedence.
 - Lock file maintenance is not done.
-- An isolated pull request is not moved to newer versions and not rebuilt when it conflicts with the base branch. Both are left to whoever reviews it.
+- An isolated pull request is not moved to newer versions. That is left to whoever reviews it.
 - Commits are made without running git hooks, because they are built in a temporary worktree where the tools a hook calls are not installed.
 - All work happens in git worktrees in a temporary directory. Your working tree and your current branch are not touched.
 - The `Stop` hook keeps a session from ending with actions left unprepared or unpublished, at most three times for one session. It runs `node` at the end of every turn while the plugin is enabled, also in sessions that update nothing, where it does nothing.

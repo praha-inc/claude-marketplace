@@ -277,6 +277,26 @@ const describeChange = (update: Update): string => {
     : `\`${short(update.currentDigest)}\` → \`${short(update.newDigest)}\``;
 };
 
+/** The line the description ends on, before the marker. What a person or the `fix` skill wrote stands above it. */
+const FOOTER_START = '---\n<sub>Created by dependency-updater';
+
+/**
+ * The notes in a description this script rendered: what stands between the table of the
+ * updates and the footer. They are kept when the pull request is rebuilt, because nothing
+ * else holds what was found out about the update.
+ */
+const notesOf = (body: string): string => {
+  const text = body.replaceAll('\r\n', '\n');
+  const end = text.lastIndexOf(`\n\n${FOOTER_START}`);
+  const lines = end === -1 ? [] : text.slice(0, end).split('\n');
+  const table = lines.findIndex((line) => line.startsWith('|'));
+  if (table === -1) {
+    return '';
+  }
+  const after = lines.findIndex((line, index) => table < index && !line.startsWith('|'));
+  return after === -1 ? '' : lines.slice(after).join('\n').trim();
+};
+
 const renderBody = (marker: Marker, notes: string): string => {
   const rows = marker.updates.map((update) => {
     const name = update.sourceUrl === null ? update.depName : `[${update.depName}](${update.sourceUrl})`;
@@ -287,13 +307,13 @@ const renderBody = (marker: Marker, notes: string): string => {
     : 'This update did not pass the checks together with the other updates of its group, so it was taken out of the group. It does not merge on its own, and it is not moved to newer versions.';
   const footer = marker.kind === 'group'
     ? 'The branch is rebuilt when the updates of the group change. A commit pushed to it by someone else stops that.'
-    : 'While this pull request is open, the dependency stays out of its group. Closing it without merging keeps this version out for good.';
+    : 'While this pull request is open, the dependency stays out of its group. Closing it without merging keeps this version out for good. The branch is rebuilt when it conflicts with the base branch. A commit pushed to it by someone else stops that.';
 
   return [
     introduction,
     ['| Package | Change | Type | File |', '|---|---|---|---|', ...rows].join('\n'),
     ...(notes === '' ? [] : [notes]),
-    `---\n<sub>Created by dependency-updater from the Renovate configuration of this repository. ${footer}</sub>`,
+    `${FOOTER_START} from the Renovate configuration of this repository. ${footer}</sub>`,
     '',
   ].join('\n\n');
 };
@@ -469,7 +489,8 @@ const open = (context: Context, action: OpenAction): Outcome => {
   git(['push', '--quiet', ...lease, 'origin', `${head}:refs/heads/${branch}`]);
 
   const marker: Marker = { version: 1, kind: action.kind, branch, title, labels, automerge, updates: action.updates, head };
-  const body = withMarker(renderBody(marker, readNotes(context, action.id)), marker);
+  const notes = readNotes(context, action.id) || (existing === null ? '' : notesOf(existing.body));
+  const body = withMarker(renderBody(marker, notes), marker);
   let pullRequest: PullRequest;
   if (existing === null) {
     const url = recorded(branch, head, current, () => {
@@ -483,6 +504,14 @@ const open = (context: Context, action: OpenAction): Outcome => {
   }
 
   addLabels(pullRequest.number, labels, warnings);
+  if (existing !== null && action.kind === 'isolated') {
+    // The commits a reviewer may have read are gone from the branch, so say what replaced them.
+    comment(pullRequest.number, [
+      'This pull request conflicted with the base branch, so its branch was rebuilt on it. The update was applied again.',
+      ...(commits.length === 1 ? [] : ['The changes that make the update pass were put back as they were.']),
+    ].join(' '));
+  }
+
   // The marker keeps what the configuration asks for. Whether GitHub took it is only reported.
   const merging = automerge && enableAutomerge(pullRequest, warnings);
   if (!automerge) {

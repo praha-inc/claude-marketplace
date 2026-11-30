@@ -47,6 +47,8 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" begin <sessionDirectory> <id>
 
 It creates a git worktree at the base branch and prints its path as `worktree`, with the `updates` again. Make every change of this action inside that worktree, and nowhere else. The working tree of the user is not touched by this skill.
 
+`end` and `abandon` remove the worktree. A shell that is still inside it then has no directory, and its next command does not run: when a command has to run in the worktree, such as the package manager, go back to where you started before either of the two.
+
 ### Apply the updates
 
 Each update names its `manager`, the `packageFile` the dependency is declared in, the `depName`, and where it goes: from `currentValue` to `newValue`, and from `currentDigest` to `newDigest` when it is pinned by a digest.

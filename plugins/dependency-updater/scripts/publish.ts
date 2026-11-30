@@ -52,6 +52,7 @@ import {
   isUpdate,
   PUBLISHED_LINE_PREFIX,
   readSession,
+  rewritesDeclaration,
   run,
   semanticPrefix,
   withMarker,
@@ -267,11 +268,13 @@ const describeChange = (update: Update): string => {
   if (update.currentValue !== update.newValue && update.newValue !== null) {
     return `\`${update.currentValue ?? ''}\` → \`${update.newValue}\``;
   }
-  if (update.newVersion !== null && update.currentDigest === update.newDigest) {
-    return `→ \`${update.newVersion}\` (lock file)`;
+  if (!rewritesDeclaration(update)) {
+    return `→ \`${update.newVersion ?? update.newValue ?? ''}\` (lock file)`;
   }
   const short = (digest: string | null): string => (digest ?? '').replace(/^sha\d+:/, '').slice(0, 7);
-  return `\`${short(update.currentDigest)}\` → \`${short(update.newDigest)}\``;
+  return update.currentDigest === null
+    ? `\`${update.currentValue ?? ''}\` pinned to \`${short(update.newDigest)}\``
+    : `\`${short(update.currentDigest)}\` → \`${short(update.newDigest)}\``;
 };
 
 const renderBody = (marker: Marker, notes: string): string => {
@@ -295,13 +298,18 @@ const renderBody = (marker: Marker, notes: string): string => {
   ].join('\n\n');
 };
 
+/**
+ * Adds the labels through the API for issues, which creates a label the repository does
+ * not have yet. It is how the labels of a Renovate configuration come to exist when
+ * Renovate opens the pull requests, and `gh pr edit` would refuse them instead.
+ */
 const addLabels = (number: number, labels: string[], warnings: string[]): void => {
-  for (const label of labels) {
-    // One at a time: a label that does not exist in the repository must not keep the others off.
-    const result = run('gh', ['pr', 'edit', String(number), '--add-label', label]);
-    if (result.status !== 0) {
-      warnings.push(`The label "${label}" could not be added: ${result.stderr.trim()}`);
-    }
+  if (labels.length === 0) {
+    return;
+  }
+  const result = run('gh', ['api', '--method', 'POST', `repos/{owner}/{repo}/issues/${number}/labels`, ...labels.flatMap((label) => ['-f', `labels[]=${label}`])]);
+  if (result.status !== 0) {
+    warnings.push(`The labels ${labels.map((label) => `"${label}"`).join(', ')} could not be added: ${result.stderr.trim() || result.stdout.trim()}`);
   }
 };
 
@@ -328,11 +336,12 @@ const ENABLE_AUTOMERGE = `
  * before a single check has run. GitHub itself refuses in that case, which leaves the pull
  * request open with a warning.
  */
-const enableAutomerge = (pullRequest: PullRequest, warnings: string[]): void => {
+const enableAutomerge = (pullRequest: PullRequest, warnings: string[]): boolean => {
   const result = run('gh', ['api', 'graphql', '-f', `query=${ENABLE_AUTOMERGE}`, '-f', `id=${pullRequest.id}`, '-f', `method=${mergeMethod()}`]);
   if (result.status !== 0) {
-    warnings.push(`Merging on its own could not be turned on: ${(result.stderr.trim() || result.stdout.trim())}`);
+    warnings.push(`Merging on its own could not be turned on, so the pull request waits for a person: ${(result.stderr.trim() || result.stdout.trim())}`);
   }
+  return result.status === 0;
 };
 
 /**
@@ -474,9 +483,9 @@ const open = (context: Context, action: OpenAction): Outcome => {
   }
 
   addLabels(pullRequest.number, labels, warnings);
-  if (automerge) {
-    enableAutomerge(pullRequest, warnings);
-  } else {
+  // The marker keeps what the configuration asks for. Whether GitHub took it is only reported.
+  const merging = automerge && enableAutomerge(pullRequest, warnings);
+  if (!automerge) {
     disableAutomerge(pullRequest, warnings);
   }
 
@@ -484,7 +493,7 @@ const open = (context: Context, action: OpenAction): Outcome => {
     action: action.id,
     type: action.type,
     result: 'done',
-    detail: `${existing === null ? 'Created' : 'Rebuilt'} #${pullRequest.number} "${title}" with ${action.updates.length} update(s)${automerge ? ', merging on its own' : ''}.`,
+    detail: `${existing === null ? 'Created' : 'Rebuilt'} #${pullRequest.number} "${title}" with ${action.updates.length} update(s)${merging ? ', merging on its own' : ''}.`,
     url: pullRequest.url,
     warnings,
   };
@@ -616,7 +625,7 @@ const handOver = (context: Context, action: CommentAction): Outcome => {
 
   const warnings: string[] = [];
   disableAutomerge(pullRequest, warnings);
-  comment(pullRequest.number, [notes, COMMENT_MARKERS.handOver].join('\n\n'));
+  comment(pullRequest.number, [notes, COMMENT_MARKERS.handOver(pullRequest.headRefOid)].join('\n\n'));
   return { action: action.id, type: action.type, result: 'done', detail: `Handed #${pullRequest.number} over with a comment.`, url: pullRequest.url, warnings };
 };
 

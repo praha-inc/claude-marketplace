@@ -16,6 +16,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
 import { detect, detectedKeys } from './detect.ts';
@@ -29,6 +30,9 @@ import type { Action, Session } from './shared.ts';
 /** How many closed pull requests are read to find isolated ones that were turned down. */
 const CLOSED_LIMIT = 200;
 const OPEN_LIMIT = 500;
+/** How often, and how many milliseconds apart, the pull requests are read again while GitHub has not said whether they merge. */
+const MERGEABLE_ATTEMPTS = 5;
+const MERGEABLE_DELAY = 3000;
 
 type ListedPullRequest = Omit<KnownPullRequest, 'marker'> & { body: string };
 
@@ -38,10 +42,18 @@ const FIELDS = 'number,url,state,headRefName,headRefOid,isCrossRepository,mergea
  * The open pull requests, and the closed ones that carry a marker. Open ones without a
  * marker are kept too: they show that a branch name is taken.
  */
-const fetchPullRequests = (baseRef: string): KnownPullRequest[] => {
-  const open = ghJson<ListedPullRequest[]>(
-    ['pr', 'list', '--state', 'open', '--base', baseRef, '--limit', String(OPEN_LIMIT), '--json', FIELDS],
-  );
+const fetchPullRequests = async (baseRef: string): Promise<KnownPullRequest[]> => {
+  const listOpen = (): ListedPullRequest[] => {
+    return ghJson<ListedPullRequest[]>(['pr', 'list', '--state', 'open', '--base', baseRef, '--limit', String(OPEN_LIMIT), '--json', FIELDS]);
+  };
+  // GitHub works out whether a branch still merges only when it is asked, and answers
+  // `UNKNOWN` until it has. Right after the base branch moved, that is every pull request,
+  // and a group that conflicts now would be left as it is for this run.
+  let open = listOpen();
+  for (let attempt = 0; attempt < MERGEABLE_ATTEMPTS && open.some((pullRequest) => pullRequest.mergeable === 'UNKNOWN'); attempt += 1) {
+    await delay(MERGEABLE_DELAY);
+    open = listOpen();
+  }
   const closed = ghJson<ListedPullRequest[]>(
     ['pr', 'list', '--state', 'closed', '--base', baseRef, '--limit', String(CLOSED_LIMIT), '--json', FIELDS],
   );
@@ -104,7 +116,7 @@ const main = async (): Promise<number> => {
     const detection = await detectOnBase(directory, baseSha);
     const reconciliation = reconcile({
       branches: detection.branches,
-      pullRequests: fetchPullRequests(baseRef),
+      pullRequests: await fetchPullRequests(baseRef),
       remoteBranches: fetchRemoteBranches(),
       baseRef,
     });

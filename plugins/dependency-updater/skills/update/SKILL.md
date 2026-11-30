@@ -52,7 +52,7 @@ It creates a git worktree at the base branch and prints its path as `worktree`, 
 Each update names its `manager`, the `packageFile` the dependency is declared in, the `depName`, and where it goes: from `currentValue` to `newValue`, and from `currentDigest` to `newDigest` when it is pinned by a digest.
 
 - **Change the declaration.** Open `packageFile`, find where `depName` is declared, and replace the old value with the new one. Keep everything else on the line as it is, such as a range prefix that `newValue` already carries, or quotes.
-- **Change the digest with it.** For a dependency pinned by a digest, such as `uses: actions/checkout@<commit> # v6.0.1` or `FROM node:24-alpine@sha256:…`, replace the digest with `newDigest` and the version next to it with `newValue`.
+- **Change the digest with it.** For a dependency pinned by a digest, such as `uses: actions/checkout@<commit> # v6.0.1` or `FROM node:24-alpine@sha256:…`, replace the digest with `newDigest` and the version next to it with `newValue`. An update of type `pinDigest` adds the digest where there was none: `uses: actions/checkout@v6` becomes `uses: actions/checkout@<newDigest> # v6`. Other updates can carry a `newDigest` too, such as the checksum of an npm package. That one is written nowhere by hand: it ends up in the lock file.
 - **A dependency can be declared more than once.** Each update names one file. Within that file, update every place that declares the dependency at `currentValue`.
 - **Update the lock file with the package manager**, in the mode that resolves versions without installing packages or running their scripts. Use the version of the package manager the repository pins. Run it once, after all the declarations of the action are changed.
 
@@ -69,7 +69,7 @@ Each update names its `manager`, the `packageFile` the dependency is declared in
   | uv | `uv lock` |
   | Composer | `composer update <package> --no-install --no-scripts` |
 
-  An update whose `newValue` equals its `currentValue` and that has no digest only moves the locked version: the lock file is the only file it changes.
+  An update whose `newValue` equals its `currentValue` and that is not one of a digest only moves the locked version, to `newVersion`: the lock file is the only file it changes. The commands above keep a locked version that still fits its range, so name the dependency and the version instead, with the option that leaves the declared range as it is. With pnpm that is `pnpm update --no-save --lockfile-only <name>@<newVersion>`. Check with `git status` that only the lock file changed.
 
 Change nothing else. Do not install the dependencies, do not run the code or the tests, and do not fix what an update breaks: whether an update works is decided by the checks of the pull request, and a dependency that fails them is dealt with by the `fix` skill. A pull request of this skill can merge on its own, and it is only allowed to when it holds nothing but its updates.
 

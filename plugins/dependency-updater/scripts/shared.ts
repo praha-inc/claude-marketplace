@@ -165,13 +165,14 @@ export const PUBLISHED_LINE_PREFIX = 'Published: ';
 
 /**
  * The markers of the comments this plugin leaves, by which later runs tell what was tried.
- * A rerun names the commit whose checks it reran: a branch that was rebuilt since has
- * checks that were never run a second time.
+ * A rerun and a hand-over name the commit they were about: a branch that was rebuilt since
+ * has checks that were never run a second time, and holds updates nobody was asked to
+ * look at.
  */
 export const COMMENT_MARKERS = {
   fix: '<!-- dependency-updater:attempt:fix -->',
   isolate: '<!-- dependency-updater:attempt:isolate -->',
-  handOver: '<!-- dependency-updater:hand-over -->',
+  handOver: (head: string): string => `<!-- dependency-updater:hand-over ${head} -->`,
   rerun: (head: string): string => `<!-- dependency-updater:attempt:rerun ${head} -->`,
 } as const;
 
@@ -276,6 +277,23 @@ export const targetKey = (update: Update): string => {
   return [dependencyKey(update), update.newValue ?? '', update.newVersion ?? '', update.newDigest ?? ''].join('|');
 };
 
+/**
+ * Whether an update is one of a digest: a commit an action is pinned to, or the digest
+ * behind the tag of an image. Renovate also reports a `newDigest` for other updates, such
+ * as the checksum of an npm package, which is written nowhere but in the lock file.
+ */
+export const isDigestUpdate = (update: Update): boolean => {
+  return update.updateType === 'digest' || update.updateType === 'pinDigest' || update.currentDigest !== null;
+};
+
+/**
+ * Whether applying an update changes the file the dependency is declared in. One that only
+ * moves the locked version, within the range that is declared, leaves that file alone.
+ */
+export const rewritesDeclaration = (update: Update): boolean => {
+  return update.newValue !== update.currentValue || (isDigestUpdate(update) && update.newDigest !== update.currentDigest);
+};
+
 export const slug = (text: string): string => {
   return text.toLowerCase().replaceAll(/[^a-z0-9.]+/g, '-').replaceAll(/^[-.]+|[-.]+$/g, '');
 };
@@ -283,7 +301,7 @@ export const slug = (text: string): string => {
 /** The version an update leads to, the way it is written in a title: `v1.2.3`, or a short digest. */
 export const displayTarget = (update: Update): string => {
   const version = update.newVersion ?? update.newValue;
-  if (version !== null && (update.updateType !== 'digest' && update.updateType !== 'pinDigest')) {
+  if (version !== null && update.updateType !== 'digest' && update.updateType !== 'pinDigest') {
     return /^\d/.test(version) ? `v${version}` : version;
   }
   return (update.newDigest ?? version ?? '').replace(/^sha\d+:/, '').slice(0, 7);

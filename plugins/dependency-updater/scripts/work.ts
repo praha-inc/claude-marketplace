@@ -25,7 +25,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { detect, detectedKeys } from './detect.ts';
-import { actionFiles, errorMessage, findAction, git, gitRaw, readSession, run, updateKey, writeSession } from './shared.ts';
+import { actionFiles, errorMessage, findAction, git, gitRaw, readSession, rewritesDeclaration, run, updateKey, writeSession } from './shared.ts';
 
 import type { Action, FixAction, OpenAction, Session } from './shared.ts';
 
@@ -125,9 +125,7 @@ const verify = async (directory: string, session: Session, action: OpenAction): 
     problems.push('Nothing is changed in the worktree.');
   }
   for (const update of action.updates) {
-    // An update that only moves the locked version leaves the file that declares the dependency alone.
-    const rewritesFile = update.newValue !== update.currentValue || update.newDigest !== update.currentDigest;
-    if (rewritesFile && !changed.includes(update.packageFile)) {
+    if (rewritesDeclaration(update) && !changed.includes(update.packageFile)) {
       problems.push(`${update.packageFile} is not changed, but ${update.depName} is declared there.`);
     }
   }

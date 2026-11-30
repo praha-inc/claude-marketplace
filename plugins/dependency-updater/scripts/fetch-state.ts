@@ -149,7 +149,7 @@ const main = (): number => {
     if (marker.head !== pullRequest.headRefOid) {
       return stop('Someone else pushed to the pull request, so it is theirs to finish.', pullRequest);
     }
-    if (pullRequest.comments.some((comment) => comment.body.includes(COMMENT_MARKERS.handOver))) {
+    if (pullRequest.comments.some((comment) => comment.body.includes(COMMENT_MARKERS.handOver(pullRequest.headRefOid)))) {
       return stop('The pull request was already handed over to a person.', pullRequest);
     }
 

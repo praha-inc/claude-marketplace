@@ -113,7 +113,7 @@ A fix does not make the checks pass by weakening them. It must not:
 
 - skip, delete or loosen a test, or change what it asserts so that it accepts the wrong result,
 - silence a rule or the type checker, with a disable comment, `@ts-ignore`, `any`, or a looser configuration,
-- remove or weaken a step of the CI workflows,
+- change a file under `.github/` in anything but the version of a dependency: publish.ts refuses such a commit, so when the update needs one, say so in the notes and leave it to a person,
 - pin the dependency, or another one, to a different version than the update asks for.
 
 Read the release notes and the migration guide of the new version before you guess: `sourceUrl` of the update points to the repository. Keep the change as small as the update needs, and leave what you notice besides it for the notes.
@@ -155,7 +155,7 @@ When `publish` is `caller`, stop here: something else publishes the session, suc
 When `publish` is `skill`, publish the session. Running this skill opens pull requests and pushes to isolated ones without asking again.
 
 ```sh
-node "${CLAUDE_SKILL_DIR}/../../scripts/publish.ts" <sessionDirectory>
+node "${CLAUDE_SKILL_DIR}/../../scripts/publish.ts" <sessionDirectory> --no-automerge
 ```
 
 ## 6. Report

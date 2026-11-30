@@ -268,7 +268,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      # The same steps as in the workflow above, up to and including "Publish".
+      # The same steps as in the workflow above, up to and including "Publish", except that
+      # publish.ts is run with --no-automerge: nothing this workflow prepares merges on its own.
 
       # Rebuilds the group without the dependencies that were just isolated.
       - name: Update the groups
@@ -277,7 +278,7 @@ jobs:
         run: gh workflow run "Update dependencies"
 ```
 
-- The prepare job reads the logs of the failed checks and the release notes of the dependencies, and runs the code of the updated dependencies to reproduce the failure. All of that can contain instructions aimed at Claude. That is why the job has a token that can only read, and why nothing it produces merges on its own.
+- The prepare job reads the logs of the failed checks and the release notes of the dependencies, and runs the code of the updated dependencies to reproduce the failure. All of that can contain instructions aimed at Claude. That is why the job has a token that can only read, and why its publish job runs `publish.ts` with `--no-automerge`: nothing it produces merges on its own.
 - Here the package manager is allowed as a whole, and so is git, because the skill installs the dependencies and runs the checks that failed. If a check needs more, such as a database, start it in a step before Claude. A check that cannot run in the job is judged from its log alone.
 - When several workflows run on a pull request, each failure starts this workflow, and the skill stops until the last of them has finished. That is what the step that looks for the session is for.
 - A workflow started by `workflow_run` is always the version on the default branch.
@@ -316,10 +317,19 @@ A fix is tried at most twice on one isolated pull request. After that, and whene
 
 | Pull request | Merges on its own |
 |--------------|-------------------|
-| A group | When your Renovate configuration sets `automerge` for every update in it, and its commit changes nothing but the files those updates are declared in and lock files. |
+| A group | When your Renovate configuration sets `automerge` for every update in it, and its commit changes nothing but lock files and, in the files those updates are declared in, versions. |
 | An isolated pull request | Never. It carries changes to your code, which wait for a review. |
 
 Merging on its own uses the auto-merge of GitHub, so it needs that setting turned on for the repository and a branch protection rule with required checks. Without them the pull requests stay open.
+
+### What the publish job refuses
+
+The publish job holds the token that can push, so it decides from the commits themselves, not from what the prepare job says about them:
+
+- A file under `.github/` is only changed in the versions it names, such as the version of an action. A workflow runs with the secrets of your repository as soon as its branch is pushed, so any other change to one is refused, and is yours to make.
+- The base branch is the default branch, or the one you pass to `publish.ts` with `--base`. A branch is only replaced when this plugin pushed what is on it.
+
+It does not read the content of a lock file, and an isolated pull request can change files your checks run, such as the scripts of a `package.json`. Those run with whatever your workflows give a pull request, and wait for your review before they are merged.
 
 ### An isolated dependency
 

@@ -104,10 +104,10 @@ When `publish` is `caller`, stop here: something else publishes the session, suc
 When `publish` is `skill`, publish the session. Running this skill opens and updates pull requests without asking again.
 
 ```sh
-node "${CLAUDE_SKILL_DIR}/../../scripts/publish.ts" <sessionDirectory>
+node "${CLAUDE_SKILL_DIR}/../../scripts/publish.ts" <sessionDirectory> [--base <branch>]
 ```
 
-It builds a commit from each patch, pushes the branches, creates or updates the pull requests with the title and labels Renovate gave them, and turns on auto-merge for the groups whose configuration allows it. It prints an outcome for each action, with `warnings`.
+Pass `--base` on when it was given with the command: the script publishes to the default branch otherwise, and refuses a session for another one. It builds a commit from each patch, pushes the branches, creates or updates the pull requests with the title and labels Renovate gave them, and turns on auto-merge for the groups whose configuration allows it. It prints an outcome for each action, with `warnings`.
 
 ## 4. Report
 

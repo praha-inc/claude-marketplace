@@ -1,0 +1,8 @@
+{
+  "name": "dependency-updater",
+  "description": "Updates dependencies in the groups the repository's Renovate configuration defines, one pull request for each group, and when a group fails its checks, moves the dependency that broke them to a pull request of its own and fixes it there.",
+  "author": {
+    "name": "PrAha, Inc.",
+    "url": "https://praha-inc.com"
+  }
+}

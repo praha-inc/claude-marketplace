@@ -1,0 +1,6 @@
+{
+  "logLevelRemap": [
+    { "matchMessage": "/^generateBranchConfig$/", "newLogLevel": "info" },
+    { "matchMessage": "/^prTitle: /", "newLogLevel": "info" }
+  ]
+}

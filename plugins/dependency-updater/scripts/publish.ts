@@ -1,0 +1,586 @@
+/**
+ * Publishes a session: turns the patches work.ts saved into commits, pushes them, and
+ * creates, updates or closes the pull requests. This is the only script of the plugin that
+ * changes anything on GitHub, and it runs no code of the repository or of its dependencies,
+ * so it can run in a job of its own that holds the token to write with.
+ *
+ * Usage: node publish.ts <session directory> [--dry-run]
+ *
+ * With `--dry-run`, the commits are built, which shows that the patches apply, and what
+ * would be done is printed. Nothing is pushed and nothing on GitHub is changed.
+ *
+ * The session may come from a job that ran code of the dependencies it updates, so it is
+ * not taken at its word:
+ * - A branch is only replaced when this plugin pushed what is on it: the head of the pull
+ *   request is still the one its marker names. A push by someone else is never overwritten.
+ * - A pull request only merges on its own when its commit touches nothing but the files
+ *   its updates are declared in and lock files. Anything else waits for a person.
+ * - An isolated pull request, which carries changes to the code, never merges on its own.
+ *
+ * Commits are made without running hooks: they are built in a temporary worktree, where the
+ * tools a hook calls are not installed.
+ */
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+
+import {
+  actionFiles,
+  COMMENT_MARKERS,
+  currentRepository,
+  decodeMarker,
+  displayTarget,
+  errorMessage,
+  gh,
+  ghJson,
+  git,
+  isUpdate,
+  PUBLISHED_LINE_PREFIX,
+  readSession,
+  run,
+  semanticPrefix,
+  withMarker,
+} from './shared.ts';
+
+import type { Action, CloseAction, CommentAction, FixAction, Marker, OpenAction, RebaseAction, RerunAction, Session, Update } from './shared.ts';
+
+/** The names of the lock files a commit that only updates dependencies may change. */
+const LOCK_FILES = new Set([
+  '.terraform.lock.hcl',
+  'bun.lock',
+  'bun.lockb',
+  'Cargo.lock',
+  'composer.lock',
+  'conan.lock',
+  'deno.lock',
+  'flake.lock',
+  'Gemfile.lock',
+  'go.sum',
+  'go.work.sum',
+  'gradle.lockfile',
+  'mix.lock',
+  'MODULE.bazel.lock',
+  'npm-shrinkwrap.json',
+  'package-lock.json',
+  'Package.resolved',
+  'packages.lock.json',
+  'pdm.lock',
+  'Pipfile.lock',
+  'pixi.lock',
+  'pnpm-lock.yaml',
+  'Podfile.lock',
+  'poetry.lock',
+  'pubspec.lock',
+  'uv.lock',
+  'yarn.lock',
+]);
+
+type PullRequest = {
+  number: number;
+  url: string;
+  state: string;
+  title: string;
+  body: string;
+  headRefName: string;
+  headRefOid: string;
+  isCrossRepository: boolean;
+  autoMergeRequest: unknown;
+};
+
+type Outcome = {
+  action: string;
+  type: Action['type'];
+  result: 'done' | 'skipped' | 'failed';
+  detail: string;
+  url?: string;
+  warnings?: string[];
+};
+
+type Context = {
+  directory: string;
+  session: Session;
+  dryRun: boolean;
+  /** The base branch as it is on the remote now, which may be ahead of where the session began. */
+  baseHead: string;
+};
+
+const PULL_REQUEST_FIELDS = 'number,url,state,title,body,headRefName,headRefOid,isCrossRepository,autoMergeRequest';
+
+const fetchPullRequest = (number: number): PullRequest => {
+  return ghJson<PullRequest>(['pr', 'view', String(number), '--json', PULL_REQUEST_FIELDS]);
+};
+
+const remoteHead = (branch: string): string | null => {
+  const line = git(['ls-remote', '--heads', 'origin', `refs/heads/${branch}`]);
+  return line === '' ? null : (line.split('\t')[0] ?? null);
+};
+
+const assertBranchName = (branch: unknown, session: Session): string => {
+  if (typeof branch !== 'string' || run('git', ['check-ref-format', '--branch', branch]).status !== 0) {
+    throw new Error(`"${String(branch)}" is not a valid branch name.`);
+  }
+  if (branch === session.baseRef) {
+    throw new Error('The branch of an action is the base branch itself.');
+  }
+  return branch;
+};
+
+const assertNumber = (value: unknown): number => {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    throw new Error(`"${String(value)}" is not the number of a pull request.`);
+  }
+  return value;
+};
+
+const assertText = (value: unknown, name: string): string => {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(`The action has no ${name}.`);
+  }
+  return value;
+};
+
+const readNotes = (context: Context, id: string): string => {
+  const { notes } = actionFiles(context.directory, id);
+  return existsSync(notes) ? readFileSync(notes, 'utf8').trim() : '';
+};
+
+/**
+ * Applies patches on top of a commit, each as a commit of its own, and returns the last
+ * one. The commits are built in a temporary worktree and are not on any branch: they are
+ * pushed by their id.
+ */
+const buildCommits = (start: string, commits: { patch: string; message: string }[]): string => {
+  const temporary = mkdtempSync(path.join(tmpdir(), 'dependency-updater-publish-'));
+  const worktree = path.join(temporary, 'tree');
+  git(['worktree', 'add', '--detach', worktree, start]);
+  try {
+    for (const { patch, message } of commits) {
+      git(['apply', '--index', patch], worktree);
+      git(['commit', '--quiet', '--no-verify', '--message', message], worktree);
+    }
+    return git(['rev-parse', 'HEAD'], worktree);
+  } finally {
+    run('git', ['worktree', 'remove', '--force', worktree]);
+    rmSync(temporary, { recursive: true, force: true });
+  }
+};
+
+/** Whether nothing but the files of the updates and lock files differ between two commits. */
+const onlyUpdates = (start: string, head: string, updates: Update[]): boolean => {
+  const declared = new Set(updates.map((update) => update.packageFile));
+  const changed = git(['diff', '--name-only', start, head]).split('\n').filter((file) => file !== '');
+  return changed.every((file) => declared.has(file) || LOCK_FILES.has(path.basename(file)));
+};
+
+const describeChange = (update: Update): string => {
+  if (update.currentValue !== update.newValue && update.newValue !== null) {
+    return `\`${update.currentValue ?? ''}\` → \`${update.newValue}\``;
+  }
+  if (update.newVersion !== null && update.currentDigest === update.newDigest) {
+    return `→ \`${update.newVersion}\` (lock file)`;
+  }
+  const short = (digest: string | null): string => (digest ?? '').replace(/^sha\d+:/, '').slice(0, 7);
+  return `\`${short(update.currentDigest)}\` → \`${short(update.newDigest)}\``;
+};
+
+const renderBody = (marker: Marker, notes: string): string => {
+  const rows = marker.updates.map((update) => {
+    const name = update.sourceUrl === null ? update.depName : `[${update.depName}](${update.sourceUrl})`;
+    return `| ${name} | ${describeChange(update)} | ${update.updateType} | \`${update.packageFile}\` |`;
+  });
+  const introduction = marker.kind === 'group'
+    ? `This pull request updates ${marker.updates.length === 1 ? 'one dependency' : `${marker.updates.length} dependencies`}.`
+    : 'This update did not pass the checks together with the other updates of its group, so it was taken out of the group. It does not merge on its own, and it is not moved to newer versions.';
+  const footer = marker.kind === 'group'
+    ? 'The branch is rebuilt when the updates of the group change. A commit pushed to it by someone else stops that.'
+    : 'While this pull request is open, the dependency stays out of its group. Closing it without merging keeps this version out for good.';
+
+  return [
+    introduction,
+    ['| Package | Change | Type | File |', '|---|---|---|---|', ...rows].join('\n'),
+    ...(notes === '' ? [] : [notes]),
+    `---\n<sub>Created by dependency-updater from the Renovate configuration of this repository. ${footer}</sub>`,
+    '',
+  ].join('\n\n');
+};
+
+const addLabels = (number: number, labels: string[], warnings: string[]): void => {
+  for (const label of labels) {
+    // One at a time: a label that does not exist in the repository must not keep the others off.
+    const result = run('gh', ['pr', 'edit', String(number), '--add-label', label]);
+    if (result.status !== 0) {
+      warnings.push(`The label "${label}" could not be added: ${result.stderr.trim()}`);
+    }
+  }
+};
+
+/** The way of merging the repository allows, in the order Renovate prefers them. */
+const mergeMethod = (): string => {
+  const allowed = ghJson<{ squashMergeAllowed: boolean; mergeCommitAllowed: boolean; rebaseMergeAllowed: boolean }>(
+    ['repo', 'view', '--json', 'squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed'],
+  );
+  if (allowed.squashMergeAllowed) {
+    return '--squash';
+  }
+  return allowed.mergeCommitAllowed ? '--merge' : '--rebase';
+};
+
+const enableAutomerge = (number: number, warnings: string[]): void => {
+  const result = run('gh', ['pr', 'merge', String(number), '--auto', mergeMethod()]);
+  if (result.status !== 0) {
+    warnings.push(`Merging on its own could not be turned on: ${result.stderr.trim()}`);
+  }
+};
+
+const disableAutomerge = (pullRequest: PullRequest, warnings: string[]): void => {
+  if (pullRequest.autoMergeRequest === null || pullRequest.autoMergeRequest === undefined) {
+    return;
+  }
+  const result = run('gh', ['pr', 'merge', String(pullRequest.number), '--disable-auto']);
+  if (result.status !== 0) {
+    warnings.push(`Merging on its own could not be turned off: ${result.stderr.trim()}`);
+  }
+};
+
+const comment = (number: number, body: string): void => {
+  gh(['pr', 'comment', String(number), '--body-file', '-'], body);
+};
+
+/**
+ * Why a branch that exists without an open pull request may not be replaced, or null when
+ * it may: what is on it is what this plugin pushed for a pull request that is closed now.
+ */
+const whyNotReplaceable = (branch: string, head: string): string | null => {
+  const earlier = ghJson<{ number: number; state: string; body: string; headRefOid: string }[]>(
+    ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '30', '--json', 'number,state,body,headRefOid'],
+  );
+  if (earlier.some((pullRequest) => pullRequest.state === 'OPEN')) {
+    return 'A pull request was opened from the branch since the session began.';
+  }
+  const own = earlier.some((pullRequest) => decodeMarker(pullRequest.body) !== null && pullRequest.headRefOid === head);
+  return own ? null : 'The branch exists and was not pushed by this plugin.';
+};
+
+const open = (context: Context, action: OpenAction): Outcome => {
+  const { session, dryRun } = context;
+  const branch = assertBranchName(action.branch, session);
+  const title = assertText(action.title, 'title');
+  if (!Array.isArray(action.updates) || action.updates.length === 0 || !action.updates.every((update) => isUpdate(update))) {
+    throw new Error('The action has no valid list of updates.');
+  }
+  if (action.kind !== 'group' && action.kind !== 'isolated') {
+    throw new Error('The action has no valid kind.');
+  }
+  const labels = Array.isArray(action.labels) ? action.labels.filter((label) => typeof label === 'string') : [];
+  const files = actionFiles(context.directory, action.id);
+  const warnings: string[] = [];
+
+  // What the branch holds now, and whether it may be replaced.
+  const current = remoteHead(branch);
+  let existing: PullRequest | null = null;
+  if (action.pullRequest === null) {
+    const reason = current === null ? null : whyNotReplaceable(branch, current);
+    if (reason !== null) {
+      return { action: action.id, type: action.type, result: 'skipped', detail: reason };
+    }
+  } else {
+    existing = fetchPullRequest(assertNumber(action.pullRequest));
+    const marker = decodeMarker(existing.body);
+    if (existing.state !== 'OPEN' || existing.headRefName !== branch || existing.isCrossRepository) {
+      return { action: action.id, type: action.type, result: 'skipped', detail: `#${existing.number} is no longer an open pull request of the branch ${branch}.` };
+    }
+    if (marker === null || marker.kind !== action.kind || marker.head !== existing.headRefOid || current !== existing.headRefOid) {
+      return { action: action.id, type: action.type, result: 'skipped', detail: `Someone else pushed to #${existing.number}, or its description lost its marker, so its branch is not replaced.` };
+    }
+  }
+
+  const commits = [{ patch: files.patch, message: title }];
+  if (existsSync(files.fixPatch)) {
+    if (action.kind === 'group') {
+      throw new Error('A group may not carry changes besides its updates.');
+    }
+    const prefix = semanticPrefix(title);
+    commits.push({ patch: files.fixPatch, message: assertText(action.fixMessage, 'message for its fix').replace(/^(?![a-z]+(?:\([^)]*\))?!?: )/, prefix) });
+  }
+  const head = buildCommits(session.baseSha, commits);
+
+  // Only a group may merge on its own, and only when its commit is nothing but its updates.
+  let automerge = action.kind === 'group' && action.automerge === true;
+  if (automerge && !onlyUpdates(session.baseSha, head, action.updates)) {
+    automerge = false;
+    warnings.push('The commit changes files other than those of its updates and lock files, so the pull request does not merge on its own.');
+  }
+
+  if (dryRun) {
+    return {
+      action: action.id,
+      type: action.type,
+      result: 'done',
+      detail: `Would push ${head} to ${branch} and ${existing === null ? 'create a pull request' : `update #${existing.number}`} titled "${title}"${automerge ? ', merging on its own' : ''}.`,
+      warnings,
+    };
+  }
+
+  // The branch is only replaced when it still holds what was read above.
+  const lease = current === null ? [] : [`--force-with-lease=refs/heads/${branch}:${current}`];
+  git(['push', '--quiet', ...lease, 'origin', `${head}:refs/heads/${branch}`]);
+
+  const marker: Marker = { version: 1, kind: action.kind, branch, title, labels, automerge, updates: action.updates, head };
+  const body = withMarker(renderBody(marker, readNotes(context, action.id)), marker);
+  let pullRequest: PullRequest;
+  if (existing === null) {
+    const url = gh(['pr', 'create', '--head', branch, '--base', session.baseRef, '--title', title, '--body-file', '-'], body);
+    pullRequest = ghJson<PullRequest>(['pr', 'view', url, '--json', PULL_REQUEST_FIELDS]);
+  } else {
+    gh(['pr', 'edit', String(existing.number), '--title', title, '--body-file', '-'], body);
+    pullRequest = existing;
+  }
+
+  addLabels(pullRequest.number, labels, warnings);
+  if (automerge) {
+    enableAutomerge(pullRequest.number, warnings);
+  } else {
+    disableAutomerge(pullRequest, warnings);
+  }
+
+  return {
+    action: action.id,
+    type: action.type,
+    result: 'done',
+    detail: `${existing === null ? 'Created' : 'Rebuilt'} #${pullRequest.number} "${title}" with ${action.updates.length} update(s)${automerge ? ', merging on its own' : ''}.`,
+    url: pullRequest.url,
+    warnings,
+  };
+};
+
+const fix = (context: Context, action: FixAction): Outcome => {
+  const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
+  const marker = decodeMarker(pullRequest.body);
+  const files = actionFiles(context.directory, action.id);
+  const warnings: string[] = [];
+  if (pullRequest.state !== 'OPEN' || marker === null || marker.kind !== 'isolated' || pullRequest.isCrossRepository) {
+    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open isolated pull request of this plugin.` };
+  }
+  if (pullRequest.headRefOid !== action.head || marker.head !== action.head) {
+    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} has changed since the fix was written, so the fix is not pushed.` };
+  }
+
+  const message = assertText(action.fixMessage, 'message for its fix').replace(/^(?![a-z]+(?:\([^)]*\))?!?: )/, semanticPrefix(marker.title));
+  const head = buildCommits(action.head, [{ patch: files.fixPatch, message }]);
+  if (context.dryRun) {
+    return { action: action.id, type: action.type, result: 'done', detail: `Would push the fix ${head} to #${pullRequest.number}.` };
+  }
+
+  // Before the push: a fix must never be merged by a setting that was meant for the update alone.
+  disableAutomerge(pullRequest, warnings);
+  git(['push', '--quiet', 'origin', `${head}:refs/heads/${pullRequest.headRefName}`]);
+  gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], withMarker(pullRequest.body, { ...marker, head }));
+  comment(pullRequest.number, [readNotes(context, action.id) || `Pushed a fix: ${message}`, COMMENT_MARKERS.fix].join('\n\n'));
+
+  return { action: action.id, type: action.type, result: 'done', detail: `Pushed a fix to #${pullRequest.number}.`, url: pullRequest.url, warnings };
+};
+
+const rebase = (context: Context, action: RebaseAction): Outcome => {
+  const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
+  const marker = decodeMarker(pullRequest.body);
+  if (pullRequest.state !== 'OPEN' || marker === null || pullRequest.headRefOid !== action.head || marker.head !== action.head || pullRequest.isCrossRepository) {
+    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} has changed since the session began.` };
+  }
+
+  git(['fetch', '--quiet', 'origin', pullRequest.headRefName]);
+  const commits = git(['rev-list', '--reverse', action.head, '--not', context.baseHead]).split('\n').filter((commit) => commit !== '');
+  const temporary = mkdtempSync(path.join(tmpdir(), 'dependency-updater-publish-'));
+  const worktree = path.join(temporary, 'tree');
+  git(['worktree', 'add', '--detach', worktree, context.baseHead]);
+  let head: string;
+  try {
+    const picked = run('git', ['cherry-pick', '--allow-empty', ...commits], { cwd: worktree });
+    if (picked.status !== 0) {
+      return { action: action.id, type: action.type, result: 'skipped', detail: `The commits of #${pullRequest.number} do not apply to the base branch any more. The next run rebuilds the branch.` };
+    }
+    head = git(['rev-parse', 'HEAD'], worktree);
+  } finally {
+    run('git', ['worktree', 'remove', '--force', worktree]);
+    rmSync(temporary, { recursive: true, force: true });
+  }
+  if (context.dryRun) {
+    return { action: action.id, type: action.type, result: 'done', detail: `Would move #${pullRequest.number} onto the base branch.` };
+  }
+
+  git(['push', '--quiet', `--force-with-lease=refs/heads/${pullRequest.headRefName}:${action.head}`, 'origin', `${head}:refs/heads/${pullRequest.headRefName}`]);
+  gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], withMarker(pullRequest.body, { ...marker, head }));
+  return { action: action.id, type: action.type, result: 'done', detail: `Moved #${pullRequest.number} onto the base branch.`, url: pullRequest.url };
+};
+
+const close = (context: Context, action: CloseAction): Outcome => {
+  const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
+  const marker = decodeMarker(pullRequest.body);
+  if (pullRequest.state !== 'OPEN' || marker === null || marker.head !== pullRequest.headRefOid || pullRequest.isCrossRepository) {
+    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request this plugin still owns.` };
+  }
+  const reason = assertText(action.reason, 'reason');
+  if (context.dryRun) {
+    return { action: action.id, type: action.type, result: 'done', detail: `Would close #${pullRequest.number}: ${reason}` };
+  }
+
+  gh(['pr', 'close', String(pullRequest.number), '--comment', reason]);
+  const warnings: string[] = [];
+  const deleted = run('git', ['push', '--quiet', `--force-with-lease=refs/heads/${pullRequest.headRefName}:${pullRequest.headRefOid}`, 'origin', `:refs/heads/${pullRequest.headRefName}`]);
+  if (deleted.status !== 0) {
+    warnings.push(`The branch ${pullRequest.headRefName} could not be deleted: ${deleted.stderr.trim()}`);
+  }
+  return { action: action.id, type: action.type, result: 'done', detail: `Closed #${pullRequest.number}: ${reason}`, url: pullRequest.url, warnings };
+};
+
+const rerun = (context: Context, action: RerunAction): Outcome => {
+  const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
+  if (pullRequest.state !== 'OPEN' || decodeMarker(pullRequest.body) === null) {
+    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request of this plugin.` };
+  }
+  const runs = Array.isArray(action.runs) ? action.runs.map((id) => assertNumber(id)) : [];
+  if (context.dryRun) {
+    return { action: action.id, type: action.type, result: 'done', detail: `Would run the failed jobs of ${runs.length} workflow run(s) of #${pullRequest.number} again.` };
+  }
+
+  for (const id of runs) {
+    gh(['run', 'rerun', String(id), '--failed']);
+  }
+  comment(pullRequest.number, [
+    readNotes(context, action.id) || 'The failure does not look related to the updates, so the failed jobs are run once more.',
+    COMMENT_MARKERS.rerun(pullRequest.headRefOid),
+  ].join('\n\n'));
+  return { action: action.id, type: action.type, result: 'done', detail: `Ran the failed jobs of #${pullRequest.number} again.`, url: pullRequest.url };
+};
+
+const handOver = (context: Context, action: CommentAction): Outcome => {
+  const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
+  if (pullRequest.state !== 'OPEN' || decodeMarker(pullRequest.body) === null) {
+    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request of this plugin.` };
+  }
+  const notes = readNotes(context, action.id);
+  if (notes === '') {
+    throw new Error('There are no notes to post. Write what was found to the notes file of the action.');
+  }
+  if (context.dryRun) {
+    return { action: action.id, type: action.type, result: 'done', detail: `Would hand #${pullRequest.number} over with a comment.` };
+  }
+
+  const warnings: string[] = [];
+  disableAutomerge(pullRequest, warnings);
+  comment(pullRequest.number, [notes, COMMENT_MARKERS.handOver].join('\n\n'));
+  return { action: action.id, type: action.type, result: 'done', detail: `Handed #${pullRequest.number} over with a comment.`, url: pullRequest.url, warnings };
+};
+
+const publish = (context: Context, action: Action): Outcome => {
+  switch (action.type) {
+    case 'open': {
+      return open(context, action);
+    }
+    case 'fix': {
+      return fix(context, action);
+    }
+    case 'rebase': {
+      return rebase(context, action);
+    }
+    case 'close': {
+      return close(context, action);
+    }
+    case 'rerun': {
+      return rerun(context, action);
+    }
+    case 'comment': {
+      return handOver(context, action);
+    }
+    default: {
+      throw new Error('The action is of a type this script does not know.');
+    }
+  }
+};
+
+/**
+ * Says on the pull request a `fix` session was about which of its updates were taken out,
+ * and where to. The group itself is rebuilt without them by the next `update` run, which
+ * finds the isolated pull requests open.
+ */
+const reportIsolation = (context: Context, outcomes: Outcome[]): void => {
+  const source = context.session.pullRequest;
+  const isolated = context.session.actions.filter((action): action is OpenAction => {
+    return action.type === 'open' && action.kind === 'isolated'
+      && outcomes.some((outcome) => outcome.action === action.id && outcome.result === 'done' && outcome.url !== undefined);
+  });
+  if (context.dryRun || source === null || source.marker.kind !== 'group' || isolated.length === 0) {
+    return;
+  }
+  const lines = isolated.map((action) => {
+    const url = outcomes.find((outcome) => outcome.action === action.id)?.url ?? '';
+    const names = [...new Set(action.updates.map((update) => `${update.depName} ${displayTarget(update)}`))].join(', ');
+    return `- ${names}: ${url}`;
+  });
+  comment(source.number, [
+    'These updates did not pass the checks, so each was moved to a pull request of its own:',
+    lines.join('\n'),
+    'This pull request is rebuilt without them the next time the dependencies are updated.',
+    COMMENT_MARKERS.isolate,
+  ].join('\n\n'));
+};
+
+const main = (): number => {
+  const { values, positionals } = parseArgs({ options: { 'dry-run': { type: 'boolean', default: false } }, allowPositionals: true });
+  const [target] = positionals;
+  if (target === undefined) {
+    process.stderr.write('Usage: node publish.ts <session directory> [--dry-run]\n');
+    return 1;
+  }
+
+  try {
+    const directory = path.resolve(target);
+    const session = readSession(directory);
+    const dryRun = values['dry-run'];
+    const repository = currentRepository();
+    if (repository.name !== session.repository) {
+      process.stderr.write(`The session is of ${session.repository}, but this directory is a clone of ${repository.name}.\n`);
+      return 1;
+    }
+    if (run('git', ['config', 'user.name']).stdout.trim() === '' || run('git', ['config', 'user.email']).stdout.trim() === '') {
+      process.stderr.write('git has no user.name or user.email to commit with. Set both, for example to the identity of the GitHub App that pushes.\n');
+      return 1;
+    }
+    git(['fetch', '--quiet', 'origin', session.baseRef]);
+    const context: Context = { directory, session, dryRun, baseHead: git(['rev-parse', 'FETCH_HEAD']) };
+    if (run('git', ['cat-file', '-e', `${session.baseSha}^{commit}`]).status !== 0) {
+      process.stderr.write(`The commit ${session.baseSha} the session began on is not in this clone. Fetch the whole history of ${session.baseRef}.\n`);
+      return 1;
+    }
+
+    const outcomes: Outcome[] = [];
+    for (const action of session.actions) {
+      if (action.status !== 'prepared') {
+        outcomes.push({ action: action.id, type: action.type, result: 'skipped', detail: action.note ?? `The action is ${action.status}.` });
+        continue;
+      }
+      try {
+        outcomes.push(publish(context, action));
+      } catch (error) {
+        outcomes.push({ action: action.id, type: action.type, result: 'failed', detail: errorMessage(error) });
+      }
+    }
+    reportIsolation(context, outcomes);
+
+    const count = (result: Outcome['result']): number => outcomes.filter((outcome) => outcome.result === result).length;
+    process.stdout.write(`${JSON.stringify({ dryRun, outcomes }, null, 2)}\n`);
+    process.stdout.write(`${PUBLISHED_LINE_PREFIX}${count('done')} done, ${count('skipped')} skipped, ${count('failed')} failed${dryRun ? ' (dry run)' : ''}\n`);
+
+    // The directory is how stop-hook.ts tells that a session was started and not published yet.
+    if (!dryRun && session.publish === 'skill' && count('failed') === 0) {
+      rmSync(directory, { recursive: true, force: true });
+      run('git', ['worktree', 'prune']);
+    }
+    return count('failed') === 0 ? 0 : 1;
+  } catch (error) {
+    process.stderr.write(`${errorMessage(error)}\n`);
+    return 1;
+  }
+};
+
+process.exitCode = main();

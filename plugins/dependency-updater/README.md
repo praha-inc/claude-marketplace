@@ -326,7 +326,7 @@ Merging on its own uses the auto-merge of GitHub, so it needs that setting turne
 
 The publish job holds the token that can push, so it decides from the commits themselves, not from what the prepare job says about them:
 
-- A file under `.github/` is only changed in the versions it names, such as the version of an action. A workflow runs with the secrets of your repository as soon as its branch is pushed, so any other change to one is refused, and is yours to make.
+- A file under `.github/` is only changed in the versions it names, such as the version of an action, and an action is only moved to a commit that a tag or a branch of its repository points to. A workflow runs with the secrets of your repository as soon as its branch is pushed, so any other change to one is refused, and is yours to make.
 - The base branch is the default branch, or the one you pass to `publish.ts` with `--base`. A branch is only replaced when this plugin pushed what is on it.
 
 It does not read the content of a lock file, and an isolated pull request can change files your checks run, such as the scripts of a `package.json`. Those run with whatever your workflows give a pull request, and wait for your review before they are merged.

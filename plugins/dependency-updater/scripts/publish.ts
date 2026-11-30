@@ -16,9 +16,10 @@
  *   request is still the one its marker names. A push by someone else is never overwritten.
  * - The base branch is the default branch of the repository, or the one `--base` names. It
  *   is never the branch of an action.
- * - A file under `.github/` is only changed in the versions it names. A workflow that is
- *   pushed runs with the secrets of the repository before anyone has read it, so any other
- *   change to one is refused.
+ * - A file under `.github/` is only changed in the versions it names, and an action is only
+ *   moved to a commit that a tag or a branch of its repository points to. A workflow that
+ *   is pushed runs with the secrets of the repository before anyone has read it, so any
+ *   other change to one is refused.
  * - A pull request only merges on its own when its commit changes lock files and, in the
  *   files its updates are declared in, versions and nothing else. Anything more waits for a
  *   person. `--no-automerge` turns merging on its own off for the whole session, which is
@@ -190,10 +191,46 @@ const changedFiles = (start: string, head: string): string[] => {
   return gitRaw(['diff', '--name-only', '-z', '--no-renames', start, head]).split('\0').filter((file) => file !== '');
 };
 
+/** How one file differs between two commits, without lines of context. */
+const patchOf = (start: string, head: string, file: string): string => {
+  return gitRaw(['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-renames', '--unified=0', start, head, '--', file]);
+};
+
 /** Whether a file differs between two commits in the versions it names and in nothing else. */
 const onlyVersionsChanged = (start: string, head: string, file: string): boolean => {
-  const patch = gitRaw(['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-renames', '--unified=0', start, head, '--', file]);
-  return changesVersionsOnly(patch);
+  return changesVersionsOnly(patchOf(start, head, file));
+};
+
+/** An action or a reusable workflow that is used at a commit: `owner/repository[/path]@<commit>`. */
+const USES_COMMIT = /uses:\s*["']?([\w.-]+\/[\w.-]+)(?:\/[^@\s"']*)?@([0-9a-f]{40})\b/;
+
+/**
+ * The commits the refs of a repository on github.com point to, tags and branches alike.
+ * GitHub also serves a commit that only exists in a fork under the name of the repository
+ * it was forked from, so that a commit resolves there says nothing about whose it is. That
+ * a ref of the repository points to it does.
+ */
+const refCommits = (repository: string, cache: Map<string, Set<string>>): Set<string> => {
+  let commits = cache.get(repository);
+  if (commits === undefined) {
+    const listed = git(['ls-remote', `https://github.com/${repository}`]);
+    commits = new Set(listed.split('\n').map((line) => line.split('\t')[0] ?? ''));
+    cache.set(repository, commits);
+  }
+  return commits;
+};
+
+/**
+ * Refuses a line that uses an action at a commit no tag or branch of its repository points
+ * to: the version of an action is a commit, and not every commit is a release.
+ */
+const assertReleasedCommits = (file: string, patch: string, cache: Map<string, Set<string>>): void => {
+  for (const line of patch.split('\n')) {
+    const [, repository, commit] = line.startsWith('+') ? (USES_COMMIT.exec(line) ?? []) : [];
+    if (repository !== undefined && commit !== undefined && !refCommits(repository, cache).has(commit)) {
+      throw new Error(`${file} would use ${repository} at ${commit}, which no tag or branch of that repository points to.`);
+    }
+  }
 };
 
 /**
@@ -202,10 +239,16 @@ const onlyVersionsChanged = (start: string, head: string, file: string): boolean
  * repository, so what a session wrote there must not get that far unread.
  */
 const assertWorkflowsKept = (start: string, head: string): void => {
+  const cache = new Map<string, Set<string>>();
   for (const file of changedFiles(start, head)) {
-    if (file.startsWith('.github/') && !onlyVersionsChanged(start, head, file)) {
+    if (!file.startsWith('.github/')) {
+      continue;
+    }
+    const patch = patchOf(start, head, file);
+    if (!changesVersionsOnly(patch)) {
       throw new Error(`The commit changes ${file} in more than the version of a dependency. A change like that to a file under .github/ is for a person to make.`);
     }
+    assertReleasedCommits(file, patch, cache);
   }
 };
 

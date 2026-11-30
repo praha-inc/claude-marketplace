@@ -26,9 +26,13 @@ const VERSION_COMMENT = /\s+#\s*(?:tag=)?v?\d[A-Za-z0-9._+-]*\s*$/;
 /**
  * What follows a version that is in truth part of a name: the owner of an action or the
  * host of an image, before a slash, and the name of a package that ends in a number,
- * before the colon or the equals sign of its own version.
+ * before the colon or the equals sign of its own version. A change there is not one of a
+ * version, however much the name looks like one.
  */
 const NAMES_SOMETHING = /^(?:\/|["']?\s*[:=])/;
+
+/** What precedes a version that is in truth the host of an address. */
+const STARTS_ADDRESS = /\/\/$/;
 
 const unpinned = (line: string): string => {
   return line.replaceAll(PINNED_DIGEST, '').replace(VERSION_COMMENT, '');
@@ -43,7 +47,8 @@ export const isVersionChange = (removed: string, added: string): boolean => {
   }
   const old = [...before.matchAll(VERSION)];
   return [...after.matchAll(VERSION)].every((match, index) => {
-    return match[0] === old[index]?.[0] || !NAMES_SOMETHING.test(after.slice(match.index + match[0].length));
+    return match[0] === old[index]?.[0]
+      || (!NAMES_SOMETHING.test(after.slice(match.index + match[0].length)) && !STARTS_ADDRESS.test(after.slice(0, match.index)));
   });
 };
 

@@ -13,10 +13,6 @@
  * Those messages are not an interface Renovate promises to keep. So the version of Renovate
  * is pinned, and a run whose report lists updates while the log names no branch is treated
  * as a failure rather than as "nothing to update".
- *
- * Usage: node detect.ts [directory]
- *
- * Prints the detection as JSON. Other scripts import `detect` instead.
  */
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -24,7 +20,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
-import { errorMessage, isMain, isRecord, run, updateKey } from './shared.ts';
+import { isRecord, run, updateKey } from './shared.ts';
 
 import type { Update } from './shared.ts';
 
@@ -343,18 +339,3 @@ export const detect = async (directory: string): Promise<Detection> => {
     rmSync(temporary, { recursive: true, force: true });
   }
 };
-
-const main = async (): Promise<number> => {
-  try {
-    const detection = await detect(path.resolve(process.argv[2] ?? '.'));
-    process.stdout.write(`${JSON.stringify(detection, null, 2)}\n`);
-    return 0;
-  } catch (error) {
-    process.stderr.write(`${errorMessage(error)}\n`);
-    return 1;
-  }
-};
-
-if (isMain(import.meta.filename)) {
-  process.exitCode = await main();
-}

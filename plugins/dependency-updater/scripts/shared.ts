@@ -8,7 +8,7 @@
  * markers in its comments.
  */
 import { spawnSync } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
@@ -404,24 +404,6 @@ export const actionFiles = (directory: string, id: string): { patch: string; fix
 /** The words before the subject of a title that follows Conventional Commits, such as `deps: `. */
 export const semanticPrefix = (title: string): string => {
   return /^[a-z]+(?:\([^)]*\))?!?: /.exec(title)?.[0] ?? '';
-};
-
-/**
- * Whether a module is the script node was started with, and not one that was imported.
- * Both paths are resolved first: node follows links to the script, so the path it was
- * given and the path the module knows itself by can differ, and a script that took itself
- * for imported would do nothing and exit without an error.
- */
-export const isMain = (filename: string): boolean => {
-  const entry = process.argv[1];
-  if (entry === undefined) {
-    return false;
-  }
-  try {
-    return realpathSync(entry) === realpathSync(filename);
-  } catch {
-    return false;
-  }
 };
 
 export const errorMessage = (error: unknown): string => {

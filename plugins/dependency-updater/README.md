@@ -134,6 +134,8 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
+          # The workflow that fixes starts this one, as the App.
+          allowed_bots: your-app-slug
           prompt: |
             Update the dependencies of ${{ github.repository }} with the dependency-updater:update skill.
             Its arguments: --session ${{ runner.temp }}/dependency-updater
@@ -199,6 +201,7 @@ jobs:
 ```
 
 - `claude_code_oauth_token` can be used in place of `anthropic_api_key`.
+- `allowed_bots` names your App, with its slug in place of `your-app-slug`. The workflow that fixes starts this one with the token of the App, to rebuild a group without the dependency it just isolated, and the action does not run for a bot it was not told about. With `allowed_bots` set, the action does not let Claude run a command the allowed tools do not cover.
 - The plan is made in a step of its own, before Claude runs. Claude is then only started when an update is left to apply, and not on a day with nothing to do. It also means that what happens to the files under `.github/` is settled before Claude starts: see [Files under `.github/`](#files-under-github).
 - The plugin is loaded from the checkout, with `--plugin-dir`, so that the step that plans and Claude run the same scripts. `--add-dir` lets Claude work in the directory of the session, which is outside the checkout.
 - The allowed tools are what the skill needs: `node` to run the plugin's scripts, which run Renovate and git, `Write` and `Edit` to change the files, and the commands of your package manager that update the lock file without installing. Replace the pnpm commands with the ones for yours, as the skill lists them. Do not allow the package manager as a whole: installing would run the code of the dependencies.

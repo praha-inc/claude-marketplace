@@ -79,7 +79,9 @@ The updates whose `packageFile` is under `.github/` are applied already. Apply t
   | uv | `uv lock` |
   | Composer | `composer update <package> --no-install --no-scripts` |
 
-  An update whose `newValue` equals its `currentValue` and that is not one of a digest only moves the locked version, to `newVersion`: the lock file is the only file it changes. The commands above keep a locked version that still fits its range, so name the dependency and the version instead, with the option that leaves the declared range as it is. With pnpm that is `pnpm update --no-save --lockfile-only <name>@<newVersion>`. Check with `git status` that only the lock file changed.
+  Where the shell may only run the commands a workflow allows, a command that changes into the worktree first can be refused. Name the worktree with the option of the package manager instead, after the words of the command above, such as `pnpm install --lockfile-only --dir <worktree>`.
+
+  An update whose `newValue` equals its `currentValue` and that is not one of a digest only moves the locked version, to `newVersion`: the lock file is the only file it changes. The commands above keep a locked version that still fits its range, so name the dependency and the version instead, with the option that leaves the declared range as it is. With pnpm that is `pnpm update --no-save --lockfile-only <name>@<newVersion>`. `verify` prints the files that changed: for such an update, only the lock file may be among them.
 
 Change nothing else. Do not install the dependencies, do not run the code or the tests, and do not fix what an update breaks: whether an update works is decided by the checks of the pull request, and a dependency that fails them is dealt with by the `fix` skill. A pull request of this skill can merge on its own, and it is only allowed to when it holds nothing but its updates.
 

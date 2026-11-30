@@ -86,6 +86,8 @@ const describe = (action: Action): Record<string, unknown> => {
 
 const main = async (): Promise<number> => {
   const { values } = parseArgs({ options: { output: { type: 'string' }, base: { type: 'string' } } });
+  // The directory this run created, which is its own to remove when it fails.
+  let created: string | undefined;
 
   try {
     const repository = currentRepository();
@@ -93,9 +95,10 @@ const main = async (): Promise<number> => {
     git(['fetch', '--quiet', 'origin', baseRef]);
     const baseSha = git(['rev-parse', 'FETCH_HEAD']);
 
-    const directory = values.output === undefined
-      ? mkdtempSync(path.join(tmpdir(), SESSION_DIRECTORY_PREFIX))
-      : path.resolve(values.output);
+    if (values.output === undefined) {
+      created = mkdtempSync(path.join(tmpdir(), SESSION_DIRECTORY_PREFIX));
+    }
+    const directory = created ?? path.resolve(values.output ?? '');
     mkdirSync(directory, { recursive: true });
 
     const detection = await detectOnBase(directory, baseSha);
@@ -142,6 +145,9 @@ const main = async (): Promise<number> => {
     }, null, 2)}\n`);
     return 0;
   } catch (error) {
+    if (created !== undefined) {
+      rmSync(created, { recursive: true, force: true });
+    }
     process.stderr.write(`${errorMessage(error)}\n`);
     return 1;
   }

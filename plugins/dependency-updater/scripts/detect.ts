@@ -34,6 +34,8 @@ const GLOBAL_CONFIG = path.join(import.meta.dirname, 'renovate-global.json');
 
 const BRANCH_MESSAGE = 'generateBranchConfig';
 const TITLE_MESSAGE_PREFIX = 'prTitle: ';
+/** The message Renovate ends its work on a repository with, at info level, with how it went. */
+const FINISHED_MESSAGE = 'Repository finished';
 /** The level from which Renovate's log lines are warnings. */
 const WARNING_LEVEL = 40;
 /** A subject that follows Conventional Commits, such as `deps: update something`. */
@@ -102,6 +104,8 @@ type Log = {
   branches: Map<string, LoggedBranch>;
   titles: Map<string, string>;
   problems: string[];
+  /** How the run ended, or null as long as Renovate has not said. */
+  finished: { result: string; exitCode: number } | null;
 };
 
 const readLine = (line: string, log: Log): void => {
@@ -131,6 +135,13 @@ const readLine = (line: string, log: Log): void => {
       // The last one counts: Renovate works the title out once for each update of the branch.
       log.titles.set(branch, title);
     }
+    return;
+  }
+  if (message === FINISHED_MESSAGE) {
+    log.finished = {
+      result: typeof record['result'] === 'string' ? record['result'] : 'unknown',
+      exitCode: typeof record['exitCode'] === 'number' ? record['exitCode'] : 0,
+    };
     return;
   }
   if (typeof record['level'] === 'number' && WARNING_LEVEL <= record['level']) {
@@ -168,7 +179,7 @@ const runRenovate = async (directory: string, reportFile: string): Promise<Log> 
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
-  const log: Log = { branches: new Map(), titles: new Map(), problems: [] };
+  const log: Log = { branches: new Map(), titles: new Map(), problems: [], finished: null };
   // Only the end is kept: it is where npx or Renovate say why they stopped.
   let errorOutput = '';
   child.stderr.setEncoding('utf8');
@@ -176,19 +187,39 @@ const runRenovate = async (directory: string, reportFile: string): Promise<Log> 
     errorOutput = `${errorOutput}${chunk}`.slice(-4000);
   });
 
-  const exited = new Promise<number>((resolve, reject) => {
-    child.on('error', reject);
+  // Never rejects: nothing waits for it while the output is read, and a rejection nobody
+  // waits for ends the process on the spot.
+  const exited = new Promise<number | Error>((resolve) => {
+    child.on('error', resolve);
     child.on('close', (code) => {
       resolve(code ?? 1);
     });
   });
 
-  for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
-    readLine(line, log);
+  try {
+    for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
+      readLine(line, log);
+    }
+  } catch (error) {
+    // Renovate would go on writing to a pipe nobody reads, and never end.
+    child.kill();
+    throw error;
   }
   const status = await exited;
+  if (status instanceof Error) {
+    throw new TypeError(`Renovate could not be started with npx: ${status.message}`, { cause: status });
+  }
   if (status !== 0) {
     throw new Error(`Renovate ${RENOVATE_VERSION} failed with status ${status}:\n${errorOutput.trim()}`);
+  }
+  // Renovate also exits with 0 when it gave the repository up, on a registry that does not
+  // answer for one. Its branches are then missing, which must not be read as "all merged".
+  if (log.finished === null || log.finished.exitCode !== 0) {
+    throw new Error(
+      log.finished === null
+        ? `Renovate ${RENOVATE_VERSION} ended without saying that it finished the repository.`
+        : `Renovate ${RENOVATE_VERSION} gave the repository up: ${log.finished.result}.${log.problems.length === 0 ? '' : `\n${log.problems.join('\n')}`}`,
+    );
   }
   return log;
 };
@@ -289,8 +320,10 @@ const toDetection = (log: Log, report: Report): Detection => {
       detection.ignored.push({ branchName, reason: 'Lock file maintenance is not handled by this plugin.' });
       continue;
     }
-    // Renovate keeps an update pending until it meets checks such as `minimumReleaseAge`.
-    const ready = upgrades.filter((upgrade) => upgrade['pendingChecks'] !== true);
+    // Renovate keeps an update pending until it meets checks such as `minimumReleaseAge`,
+    // and one that waits for approval on the Dependency Dashboard until someone gives it
+    // there. There is no dashboard here, so such an update is not opened at all.
+    const ready = upgrades.filter((upgrade) => upgrade['pendingChecks'] !== true && upgrade['dependencyDashboardApproval'] !== true);
     const updates = ready.map((upgrade) => toUpdate(upgrade));
     const title = log.titles.get(branchName);
     if (updates.includes(null) || title === undefined) {
@@ -299,7 +332,7 @@ const toDetection = (log: Log, report: Report): Detection => {
     if (ready.length < upgrades.length) {
       detection.ignored.push({
         branchName,
-        reason: `${upgrades.length - ready.length} of its updates have not met the checks Renovate holds them back for yet.`,
+        reason: `${upgrades.length - ready.length} of its updates are held back by Renovate: they have not met its checks yet, or wait for approval.`,
       });
     }
     if (ready.length === 0) {

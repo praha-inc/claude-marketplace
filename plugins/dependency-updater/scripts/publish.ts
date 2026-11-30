@@ -77,6 +77,8 @@ const LOCK_FILES = new Set([
 ]);
 
 type PullRequest = {
+  /** The id of the node, which the GraphQL API names the pull request by. */
+  id: string;
   number: number;
   url: string;
   state: string;
@@ -105,7 +107,7 @@ type Context = {
   baseHead: string;
 };
 
-const PULL_REQUEST_FIELDS = 'number,url,state,title,body,headRefName,headRefOid,isCrossRepository,autoMergeRequest';
+const PULL_REQUEST_FIELDS = 'id,number,url,state,title,body,headRefName,headRefOid,isCrossRepository,autoMergeRequest';
 
 const fetchPullRequest = (number: number): PullRequest => {
   return ghJson<PullRequest>(['pr', 'view', String(number), '--json', PULL_REQUEST_FIELDS]);
@@ -221,15 +223,54 @@ const mergeMethod = (): string => {
     ['repo', 'view', '--json', 'squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed'],
   );
   if (allowed.squashMergeAllowed) {
-    return '--squash';
+    return 'SQUASH';
   }
-  return allowed.mergeCommitAllowed ? '--merge' : '--rebase';
+  return allowed.mergeCommitAllowed ? 'MERGE' : 'REBASE';
 };
 
-const enableAutomerge = (number: number, warnings: string[]): void => {
-  const result = run('gh', ['pr', 'merge', String(number), '--auto', mergeMethod()]);
+const ENABLE_AUTOMERGE = `
+  mutation($id: ID!, $method: PullRequestMergeMethod!) {
+    enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method }) { clientMutationId }
+  }
+`;
+
+/**
+ * Asks GitHub to merge the pull request once its required checks pass. Not with
+ * `gh pr merge --auto`: that merges at once when nothing is required of the pull request,
+ * before a single check has run. GitHub itself refuses in that case, which leaves the pull
+ * request open with a warning.
+ */
+const enableAutomerge = (pullRequest: PullRequest, warnings: string[]): void => {
+  const result = run('gh', ['api', 'graphql', '-f', `query=${ENABLE_AUTOMERGE}`, '-f', `id=${pullRequest.id}`, '-f', `method=${mergeMethod()}`]);
   if (result.status !== 0) {
-    warnings.push(`Merging on its own could not be turned on: ${result.stderr.trim()}`);
+    warnings.push(`Merging on its own could not be turned on: ${(result.stderr.trim() || result.stdout.trim())}`);
+  }
+};
+
+/**
+ * Puts a branch back to what it was before a push of this script, when the step that
+ * records the push failed. Left as it is, the branch would hold a commit no marker names,
+ * and every later run would take it for someone else's and leave it alone.
+ */
+const undoPush = (branch: string, pushed: string, previous: string | null): string => {
+  const result = run('git', [
+    'push',
+    '--quiet',
+    `--force-with-lease=refs/heads/${branch}:${pushed}`,
+    'origin',
+    previous === null ? `:refs/heads/${branch}` : `${previous}:refs/heads/${branch}`,
+  ]);
+  return result.status === 0
+    ? `The branch ${branch} was put back to what it was.`
+    : `The branch ${branch} could not be put back either, and has to be ${previous === null ? 'deleted' : `reset to ${previous}`} by hand: ${result.stderr.trim()}`;
+};
+
+/** Runs the step that records a push on GitHub, and takes the push back when it fails. */
+const recorded = <T>(branch: string, pushed: string, previous: string | null, step: () => T): T => {
+  try {
+    return step();
+  } catch (error) {
+    throw new Error(`${errorMessage(error)}\n${undoPush(branch, pushed, previous)}`, { cause: error });
   }
 };
 
@@ -330,16 +371,19 @@ const open = (context: Context, action: OpenAction): Outcome => {
   const body = withMarker(renderBody(marker, readNotes(context, action.id)), marker);
   let pullRequest: PullRequest;
   if (existing === null) {
-    const url = gh(['pr', 'create', '--head', branch, '--base', session.baseRef, '--title', title, '--body-file', '-'], body);
+    const url = recorded(branch, head, current, () => {
+      return gh(['pr', 'create', '--head', branch, '--base', session.baseRef, '--title', title, '--body-file', '-'], body);
+    });
     pullRequest = ghJson<PullRequest>(['pr', 'view', url, '--json', PULL_REQUEST_FIELDS]);
   } else {
-    gh(['pr', 'edit', String(existing.number), '--title', title, '--body-file', '-'], body);
+    const { number } = existing;
+    recorded(branch, head, current, () => gh(['pr', 'edit', String(number), '--title', title, '--body-file', '-'], body));
     pullRequest = existing;
   }
 
   addLabels(pullRequest.number, labels, warnings);
   if (automerge) {
-    enableAutomerge(pullRequest.number, warnings);
+    enableAutomerge(pullRequest, warnings);
   } else {
     disableAutomerge(pullRequest, warnings);
   }
@@ -375,7 +419,9 @@ const fix = (context: Context, action: FixAction): Outcome => {
   // Before the push: a fix must never be merged by a setting that was meant for the update alone.
   disableAutomerge(pullRequest, warnings);
   git(['push', '--quiet', 'origin', `${head}:refs/heads/${pullRequest.headRefName}`]);
-  gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], withMarker(pullRequest.body, { ...marker, head }));
+  recorded(pullRequest.headRefName, head, action.head, () => {
+    return gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], withMarker(pullRequest.body, { ...marker, head }));
+  });
   comment(pullRequest.number, [readNotes(context, action.id) || `Pushed a fix: ${message}`, COMMENT_MARKERS.fix].join('\n\n'));
 
   return { action: action.id, type: action.type, result: 'done', detail: `Pushed a fix to #${pullRequest.number}.`, url: pullRequest.url, warnings };
@@ -409,7 +455,9 @@ const rebase = (context: Context, action: RebaseAction): Outcome => {
   }
 
   git(['push', '--quiet', `--force-with-lease=refs/heads/${pullRequest.headRefName}:${action.head}`, 'origin', `${head}:refs/heads/${pullRequest.headRefName}`]);
-  gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], withMarker(pullRequest.body, { ...marker, head }));
+  recorded(pullRequest.headRefName, head, action.head, () => {
+    return gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], withMarker(pullRequest.body, { ...marker, head }));
+  });
   return { action: action.id, type: action.type, result: 'done', detail: `Moved #${pullRequest.number} onto the base branch.`, url: pullRequest.url };
 };
 
@@ -438,7 +486,14 @@ const rerun = (context: Context, action: RerunAction): Outcome => {
   if (pullRequest.state !== 'OPEN' || decodeMarker(pullRequest.body) === null) {
     return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request of this plugin.` };
   }
-  const runs = Array.isArray(action.runs) ? action.runs.map((id) => assertNumber(id)) : [];
+  // Only runs of the commit the pull request is at: the ids come from the session.
+  const runs = (Array.isArray(action.runs) ? action.runs.map((id) => assertNumber(id)) : []).filter((id) => {
+    const viewed = run('gh', ['run', 'view', String(id), '--json', 'headSha', '--jq', '.headSha']);
+    return viewed.status === 0 && viewed.stdout.trim() === pullRequest.headRefOid;
+  });
+  if (runs.length === 0) {
+    return { action: action.id, type: action.type, result: 'skipped', detail: `None of the workflow runs is one of the commit #${pullRequest.number} is at.` };
+  }
   if (context.dryRun) {
     return { action: action.id, type: action.type, result: 'done', detail: `Would run the failed jobs of ${runs.length} workflow run(s) of #${pullRequest.number} again.` };
   }
@@ -546,10 +601,23 @@ const main = (): number => {
       process.stderr.write('git has no user.name or user.email to commit with. Set both, for example to the identity of the GitHub App that pushes.\n');
       return 1;
     }
+    // Both are passed to git, which would read a value that starts with a dash as an option.
+    if (typeof session.baseRef !== 'string' || run('git', ['check-ref-format', '--branch', session.baseRef]).status !== 0) {
+      process.stderr.write('The session names no valid base branch.\n');
+      return 1;
+    }
+    if (typeof session.baseSha !== 'string' || !/^[0-9a-f]{40,64}$/.test(session.baseSha)) {
+      process.stderr.write('The session names no commit it began on.\n');
+      return 1;
+    }
     git(['fetch', '--quiet', 'origin', session.baseRef]);
     const context: Context = { directory, session, dryRun, baseHead: git(['rev-parse', 'FETCH_HEAD']) };
     if (run('git', ['cat-file', '-e', `${session.baseSha}^{commit}`]).status !== 0) {
       process.stderr.write(`The commit ${session.baseSha} the session began on is not in this clone. Fetch the whole history of ${session.baseRef}.\n`);
+      return 1;
+    }
+    if (run('git', ['merge-base', '--is-ancestor', session.baseSha, context.baseHead]).status !== 0) {
+      process.stderr.write(`The commit ${session.baseSha} the session began on is not part of ${session.baseRef}.\n`);
       return 1;
     }
 

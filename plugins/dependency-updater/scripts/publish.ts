@@ -774,6 +774,11 @@ const main = (): number => {
 
     const outcomes: Outcome[] = [];
     for (const action of session.actions) {
+      if (action.status === 'pending') {
+        // Whoever prepared the session stopped before this action, so the session is not what was planned.
+        outcomes.push({ action: action.id, type: action.type, result: 'failed', detail: 'The action was neither prepared nor given up.' });
+        continue;
+      }
       if (action.status !== 'prepared') {
         outcomes.push({ action: action.id, type: action.type, result: 'skipped', detail: action.note ?? `The action is ${action.status}.` });
         continue;

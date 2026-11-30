@@ -290,6 +290,22 @@ const toUpdate = (upgrade: Record<string, unknown>): Update | null => {
   };
 };
 
+/**
+ * The updates without those that say the same twice. Renovate reports a dependency once for
+ * each place a file declares it, such as an action that several jobs of a workflow use.
+ */
+const distinct = (updates: Update[]): Update[] => {
+  const seen = new Set<string>();
+  return updates.filter((update) => {
+    const key = [updateKey(update), update.currentValue ?? '', update.currentDigest ?? ''].join('|');
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+};
+
 const labelsOf = (upgrades: Record<string, unknown>[]): string[] => {
   const labels = new Set<string>();
   for (const upgrade of upgrades) {
@@ -344,7 +360,7 @@ const toDetection = (log: Log, report: Report): Detection => {
       groupName: stringOrNull(ready[0]?.['groupName']),
       automerge: ready.every((upgrade) => upgrade['automerge'] === true),
       labels: labelsOf(ready),
-      updates: updates.filter((update) => update !== null),
+      updates: distinct(updates.filter((update) => update !== null)),
     });
   }
 

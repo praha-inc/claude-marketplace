@@ -8,10 +8,18 @@
  * session is published with publish.ts.
  *
  * Usage: node plan.ts [--output <directory>] [--base <branch>]
+ *        node plan.ts --session <directory>
  *
  * With `--output`, the session is written to that directory and is to be published by the
  * caller, such as a later job that holds the token to write with. Without it, the session
  * goes to a new temporary directory and the skill publishes it itself.
+ *
+ * With `--session`, nothing is planned: the summary of the session that was started in that
+ * directory is printed again. A workflow starts the session in a step of its own, before
+ * Claude runs, and the skill reads the plan this way.
+ *
+ * What the updates change in the files under `.github/` is worked out here, with Renovate's
+ * own code, and saved as a patch for each action (see replace.ts).
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,9 +29,22 @@ import { parseArgs } from 'node:util';
 
 import { detect, detectedKeys } from './detect.ts';
 import { reconcile } from './reconcile.ts';
-import { actionFiles, currentRepository, decodeMarker, errorMessage, ghJson, git, gitRaw, SESSION_DIRECTORY_PREFIX, writeSession } from './shared.ts';
+import { replacementPatch } from './replace.ts';
+import {
+  actionFiles,
+  currentRepository,
+  decodeMarker,
+  errorMessage,
+  ghJson,
+  git,
+  gitRaw,
+  printSummary,
+  reprintSummary,
+  SESSION_DIRECTORY_PREFIX,
+  setOutput,
+  writeSession,
+} from './shared.ts';
 
-import type { Detection } from './detect.ts';
 import type { KnownPullRequest } from './reconcile.ts';
 import type { Action, OpenAction, Session } from './shared.ts';
 
@@ -66,18 +87,9 @@ const fetchRemoteBranches = (): Set<string> => {
   return new Set(lines.map((line) => line.split('\t')[1]?.replace('refs/heads/', '') ?? '').filter((name) => name !== ''));
 };
 
-/**
- * Runs Renovate on the base branch as it is on the remote, in a worktree of its own: the
- * working tree may be on another branch or hold changes that are not part of it.
- */
-const detectOnBase = async (directory: string, baseSha: string): Promise<Detection> => {
-  const worktree = path.join(directory, 'worktrees', 'base');
-  git(['worktree', 'add', '--detach', worktree, baseSha]);
-  try {
-    return await detect(worktree);
-  } finally {
-    git(['worktree', 'remove', '--force', worktree]);
-  }
+/** How many actions are left for whoever prepares the session, which a workflow reads to tell whether to start Claude. */
+const pendingCount = (actions: Action[]): number => {
+  return actions.filter((action) => action.status === 'pending').length;
 };
 
 /**
@@ -117,11 +129,16 @@ const describe = (action: Action): Record<string, unknown> => {
 };
 
 const main = async (): Promise<number> => {
-  const { values } = parseArgs({ options: { output: { type: 'string' }, base: { type: 'string' } } });
+  const { values } = parseArgs({ options: { output: { type: 'string' }, base: { type: 'string' }, session: { type: 'string' } } });
   // The directory this run created, which is its own to remove when it fails.
   let created: string | undefined;
 
   try {
+    if (values.session !== undefined) {
+      reprintSummary(path.resolve(values.session), 'update');
+      return 0;
+    }
+
     const repository = currentRepository();
     const baseRef = values.base ?? repository.defaultBranch;
     git(['fetch', '--quiet', 'origin', baseRef]);
@@ -133,18 +150,37 @@ const main = async (): Promise<number> => {
     const directory = created ?? path.resolve(values.output ?? '');
     mkdirSync(directory, { recursive: true });
 
-    const detection = await detectOnBase(directory, baseSha);
-    const reconciliation = reconcile({
-      branches: detection.branches,
-      pullRequests: await fetchPullRequests(baseRef),
-      remoteBranches: fetchRemoteBranches(),
-      baseRef,
-    });
+    // Renovate runs on the base branch as it is on the remote, in a worktree of its own:
+    // the working tree may be on another branch or hold changes that are not part of it.
+    const worktree = path.join(directory, 'worktrees', 'base');
+    git(['worktree', 'add', '--detach', worktree, baseSha]);
+    let detection;
+    let reconciliation;
+    const notApplied: string[] = [];
+    try {
+      detection = await detect(worktree);
+      reconciliation = reconcile({
+        branches: detection.branches,
+        pullRequests: await fetchPullRequests(baseRef),
+        remoteBranches: fetchRemoteBranches(),
+        baseRef,
+      });
 
-    for (const action of reconciliation.actions) {
-      if (action.type === 'open' && action.kind === 'isolated') {
-        carryFix(directory, action, baseSha);
+      for (const action of reconciliation.actions) {
+        if (action.type !== 'open') {
+          continue;
+        }
+        if (action.kind === 'isolated') {
+          carryFix(directory, action, baseSha);
+        }
+        const { patch, failed } = replacementPatch(worktree, detection.replacements, action.updates);
+        if (patch !== null) {
+          writeFileSync(actionFiles(directory, action.id).applied, patch);
+        }
+        notApplied.push(...failed.map((reason) => `${action.id}: ${reason}`));
       }
+    } finally {
+      git(['worktree', 'remove', '--force', worktree]);
     }
 
     const session: Session = {
@@ -168,8 +204,8 @@ const main = async (): Promise<number> => {
       rmSync(directory, { recursive: true, force: true });
     }
 
-    // First, so that it is still there when a long output is cut off: stop-hook.ts reads it from the transcript.
-    process.stdout.write(`${JSON.stringify({
+    // `sessionDirectory` comes first, so that it is still there when a long output is cut off: stop-hook.ts reads it from the transcript.
+    printSummary(kept ? directory : null, {
       sessionDirectory: kept ? directory : null,
       publish: session.publish,
       baseRef,
@@ -179,8 +215,9 @@ const main = async (): Promise<number> => {
       excluded: reconciliation.excluded,
       ignored: detection.ignored,
       skipped: detection.skipped,
-      problems: detection.problems,
-    }, null, 2)}\n`);
+      problems: [...detection.problems, ...notApplied],
+    });
+    setOutput('pending', String(pendingCount(session.actions)));
     return 0;
   } catch (error) {
     if (created !== undefined) {

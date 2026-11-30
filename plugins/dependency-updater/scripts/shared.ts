@@ -8,7 +8,7 @@
  * markers in its comments.
  */
 import { spawnSync } from 'node:child_process';
-import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
@@ -133,6 +133,12 @@ export type SessionPullRequest = {
   fixAttempts: number;
   /** Whether the failed jobs of this head were already run a second time. */
   rerunDone: boolean;
+  /**
+   * For a group: the patches that apply the updates of one dependency to the files under
+   * `.github/`, by the key of the dependency. fetch-state.ts writes them before anything is
+   * decided, and decide.ts hands one to the action that isolates the dependency.
+   */
+  appliedPatches: { dependency: string; file: string }[];
 };
 
 export type Session = {
@@ -159,6 +165,9 @@ export type Session = {
 export const SESSION_DIRECTORY_PREFIX = 'dependency-updater-';
 
 export const SESSION_FILE_NAME = 'session.json';
+
+/** The name of the file that keeps what the script that started the session printed. */
+export const SUMMARY_FILE_NAME = 'summary.json';
 
 /** The name of the file in the directory of a session where stop-hook.ts counts the stops it blocked. */
 export const STOP_BLOCKS_FILE_NAME = 'stop-blocks';
@@ -297,6 +306,16 @@ export const rewritesDeclaration = (update: Update): boolean => {
   return update.newValue !== update.currentValue || (isDigestUpdate(update) && update.newDigest !== update.currentDigest);
 };
 
+/**
+ * Whether a script of this plugin applies an update, and not whoever prepares the action:
+ * one that changes a file under `.github/`. Those files decide what runs with the secrets of
+ * the repository, so what happens to them is worked out from what Renovate reported alone,
+ * by the code Renovate itself applies an update with (replace.ts).
+ */
+export const isAppliedByScript = (update: Update): boolean => {
+  return update.packageFile.startsWith('.github/') && rewritesDeclaration(update);
+};
+
 export const slug = (text: string): string => {
   return text.toLowerCase().replaceAll(/[^a-z0-9.]+/g, '-').replaceAll(/^[-.]+|[-.]+$/g, '');
 };
@@ -395,6 +414,39 @@ export const writeSession = (directory: string, session: Session): void => {
   writeFileSync(sessionFile(directory), `${JSON.stringify(session, null, 2)}\n`);
 };
 
+/**
+ * Prints what the script that starts a session found, and keeps it in the directory of the
+ * session when there is one: a skill that is handed a session started before it ran reads
+ * the same text from there.
+ */
+export const printSummary = (directory: string | null, summary: Record<string, unknown>): void => {
+  const text = `${JSON.stringify(summary, null, 2)}\n`;
+  if (directory !== null) {
+    writeFileSync(path.join(directory, SUMMARY_FILE_NAME), text);
+  }
+  process.stdout.write(text);
+};
+
+/** Prints the summary of a session that was started before, as the script that started it did. */
+export const reprintSummary = (directory: string, kind: Session['kind']): void => {
+  const session = readSession(directory);
+  if (session.kind !== kind) {
+    throw new Error(`${sessionFile(directory)} is a session of kind "${session.kind}", which this script did not start.`);
+  }
+  process.stdout.write(readFileSync(path.join(directory, SUMMARY_FILE_NAME), 'utf8'));
+};
+
+/**
+ * Hands a value to the steps that follow in a job of GitHub Actions, which is how a workflow
+ * tells whether there is anything left for Claude to do. Does nothing anywhere else.
+ */
+export const setOutput = (name: string, value: string): void => {
+  const file = process.env['GITHUB_OUTPUT'];
+  if (file !== undefined && file !== '') {
+    appendFileSync(file, `${name}=${value}\n`);
+  }
+};
+
 export const isDirectory = (target: string): boolean => {
   // Not followed when it is a link: the scripts write into the directory.
   return lstatSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
@@ -413,9 +465,11 @@ export const nextActionId = (session: Session): string => {
 };
 
 /** The files of an action in the directory of a session. */
-export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; carried: string; notes: string; worktree: string } => {
+export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; applied: string; carried: string; notes: string; worktree: string } => {
   return {
     patch: path.join(directory, `${id}.patch`),
+    // The part of the update a script applied when the session began, for work.ts to put into the worktree.
+    applied: path.join(directory, `${id}.applied.patch`),
     fixPatch: path.join(directory, `${id}.fix.patch`),
     // What an isolated pull request holds besides its update, to put back when it is rebuilt.
     carried: path.join(directory, `${id}.carried.patch`),

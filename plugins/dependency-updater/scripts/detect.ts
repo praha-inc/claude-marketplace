@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
-import { isRecord, run, updateKey } from './shared.ts';
+import { isAppliedByScript, isRecord, run, updateKey } from './shared.ts';
 
 import type { Update } from './shared.ts';
 
@@ -51,9 +51,22 @@ export type DetectedBranch = {
   updates: Update[];
 };
 
+/**
+ * One place a file under `.github/` declares a dependency that can be updated, as Renovate
+ * describes it for its own code that rewrites the file. It is handed to replace.ts and kept
+ * nowhere: it holds the whole configuration of the update, which is large and not ours to
+ * write into a session.
+ */
+export type Replacement = {
+  update: Update;
+  upgrade: Record<string, unknown>;
+};
+
 export type Detection = {
   renovateVersion: string;
   branches: DetectedBranch[];
+  /** What replace.ts needs to apply the updates of files under `.github/`. */
+  replacements: Replacement[];
   /** Branches Renovate would create that this plugin leaves alone, and why. */
   ignored: { branchName: string; reason: string }[];
   /** Dependencies Renovate found and did not look up, with its reason. */
@@ -325,6 +338,7 @@ const toDetection = (log: Log, report: Report): Detection => {
   const detection: Detection = {
     renovateVersion: RENOVATE_VERSION,
     branches: [],
+    replacements: [],
     ignored: [],
     skipped: report.skipped,
     problems: [...new Set(log.problems)],
@@ -353,6 +367,12 @@ const toDetection = (log: Log, report: Report): Detection => {
     }
     if (ready.length === 0) {
       continue;
+    }
+    for (const [index, upgrade] of ready.entries()) {
+      const update = updates[index];
+      if (update !== null && update !== undefined && isAppliedByScript(update)) {
+        detection.replacements.push({ update, upgrade });
+      }
     }
     detection.branches.push({
       branchName,

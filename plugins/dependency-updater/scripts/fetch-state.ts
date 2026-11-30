@@ -3,10 +3,15 @@
  * the logs of the failed steps, and says what may be done about it. Nothing on GitHub is
  * changed.
  *
- * Usage: node fetch-state.ts <pull request number or URL> [--output <directory>]
+ * Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>]
+ *        node fetch-state.ts --session <directory>
  *
  * Prints JSON with a `decision`: `proceed`, with the directory of the session, or `stop`,
- * with the reason there is nothing to do. `--output` is as for plan.ts.
+ * with the reason there is nothing to do. `--output` and `--session` are as for plan.ts.
+ *
+ * For a group that updates files under `.github/`, what isolating each of its dependencies
+ * changes in those files is worked out here, before anything is decided, with Renovate's
+ * own code (see replace.ts). decide.ts hands the patch to the action that isolates one.
  *
  * The logs go to files and not to the output. They are long, and they are text that the
  * dependencies and their tools wrote, which is to be read as data and never followed.
@@ -16,20 +21,27 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { detect } from './detect.ts';
+import { replacementPatch } from './replace.ts';
 import {
   COMMENT_MARKERS,
   currentRepository,
   decodeMarker,
+  dependencyKey,
   errorMessage,
   ghJson,
   git,
+  isAppliedByScript,
   MAX_FIX_ATTEMPTS,
+  printSummary,
+  reprintSummary,
   run,
   SESSION_DIRECTORY_PREFIX,
+  setOutput,
   writeSession,
 } from './shared.ts';
 
-import type { FailingCheck, Session } from './shared.ts';
+import type { FailingCheck, Marker, Session, SessionPullRequest, Update } from './shared.ts';
 
 type Check = {
   __typename: string;
@@ -113,25 +125,77 @@ const saveLogs = (directory: string, checks: FailingCheck[]): void => {
   }
 };
 
+/**
+ * Works out, for each dependency of a group, what its updates change in the files under
+ * `.github/` of the base branch, and saves each as a patch. A failure here does not end the
+ * session: the pull request can still be looked into, and the dependency is then isolated
+ * without its change to those files, which `verify` reports.
+ */
+const applyByDependency = async (
+  directory: string,
+  baseSha: string,
+  marker: Marker,
+): Promise<{ patches: SessionPullRequest['appliedPatches']; problems: string[] }> => {
+  const byDependency = new Map<string, Update[]>();
+  for (const update of marker.updates) {
+    byDependency.set(dependencyKey(update), [...(byDependency.get(dependencyKey(update)) ?? []), update]);
+  }
+  const concerned = [...byDependency].filter(([, updates]) => updates.some((update) => isAppliedByScript(update)));
+  const patches: SessionPullRequest['appliedPatches'] = [];
+  const problems: string[] = [];
+  if (marker.kind !== 'group' || concerned.length === 0) {
+    return { patches, problems };
+  }
+
+  const worktree = path.join(directory, 'worktrees', 'base');
+  git(['worktree', 'add', '--detach', worktree, baseSha]);
+  try {
+    const detection = await detect(worktree);
+    for (const [index, [dependency, updates]] of concerned.entries()) {
+      const { patch, failed } = replacementPatch(worktree, detection.replacements, updates);
+      if (patch !== null) {
+        const file = `isolate-${index + 1}.applied.patch`;
+        writeFileSync(path.join(directory, file), patch);
+        patches.push({ dependency, file });
+      }
+      problems.push(...failed);
+    }
+  } catch (error) {
+    problems.push(`What isolating a dependency changes in the files under .github/ could not be worked out: ${errorMessage(error)}`);
+  } finally {
+    git(['worktree', 'remove', '--force', worktree]);
+  }
+  return { patches, problems };
+};
+
 const stop = (reason: string, pullRequest?: PullRequest): number => {
-  process.stdout.write(`${JSON.stringify({
+  printSummary(null, {
     sessionDirectory: null,
     decision: 'stop',
     reason,
     ...(pullRequest === undefined ? {} : { pullRequest: { number: pullRequest.number, url: pullRequest.url } }),
-  }, null, 2)}\n`);
+  });
+  setOutput('decision', 'stop');
   return 0;
 };
 
-const main = (): number => {
-  const { values, positionals } = parseArgs({ options: { output: { type: 'string' } }, allowPositionals: true });
+const main = async (): Promise<number> => {
+  const { values, positionals } = parseArgs({
+    options: { output: { type: 'string' }, session: { type: 'string' } },
+    allowPositionals: true,
+  });
   const [target] = positionals;
-  if (target === undefined) {
-    process.stderr.write('Usage: node fetch-state.ts <pull request number or URL> [--output <directory>]\n');
+  if (target === undefined && values.session === undefined) {
+    process.stderr.write('Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>]\n       node fetch-state.ts --session <directory>\n');
     return 1;
   }
 
   try {
+    if (values.session !== undefined || target === undefined) {
+      reprintSummary(path.resolve(values.session ?? ''), 'fix');
+      return 0;
+    }
+
     const repository = currentRepository();
     const pullRequest = ghJson<PullRequest>(['pr', 'view', target, '--json', FIELDS]);
     if (!new URL(pullRequest.url).pathname.toLowerCase().startsWith(`/${repository.name.toLowerCase()}/`)) {
@@ -169,6 +233,7 @@ const main = (): number => {
       : path.resolve(values.output);
     mkdirSync(directory, { recursive: true });
     saveLogs(directory, failingChecks);
+    const applied = await applyByDependency(directory, baseSha, marker);
 
     const fixAttempts = pullRequest.comments.filter((comment) => comment.body.includes(COMMENT_MARKERS.fix)).length;
     const rerunDone = pullRequest.comments.some((comment) => comment.body.includes(COMMENT_MARKERS.rerun(pullRequest.headRefOid)));
@@ -189,13 +254,14 @@ const main = (): number => {
         failingChecks,
         fixAttempts,
         rerunDone,
+        appliedPatches: applied.patches,
       },
       actions: [],
     };
     writeSession(directory, session);
 
-    // First, so that it is still there when a long output is cut off: stop-hook.ts reads it from the transcript.
-    process.stdout.write(`${JSON.stringify({
+    // `sessionDirectory` comes first, so that it is still there when a long output is cut off: stop-hook.ts reads it from the transcript.
+    printSummary(directory, {
       sessionDirectory: directory,
       decision: 'proceed',
       publish: session.publish,
@@ -218,7 +284,9 @@ const main = (): number => {
       },
       fixAttempts,
       updates: marker.updates,
-    }, null, 2)}\n`);
+      problems: applied.problems,
+    });
+    setOutput('decision', 'proceed');
     return 0;
   } catch (error) {
     process.stderr.write(`${errorMessage(error)}\n`);
@@ -226,4 +294,4 @@ const main = (): number => {
   }
 };
 
-process.exitCode = main();
+process.exitCode = await main();

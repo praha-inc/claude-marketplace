@@ -11,12 +11,15 @@
  * - `isolate`: these dependencies of a group broke the checks. Each gets a pull request of
  *   its own, in which it is updated and fixed. The group is not touched here: the next
  *   `update` run finds the isolated pull requests open and rebuilds the group without them.
+ *   What the update changes in the files under `.github/` was worked out by fetch-state.ts,
+ *   and is handed to the action as the patch work.ts applies.
  * - `fix`: an isolated pull request still fails. A further commit is added to it.
  * - `hand-over`: nothing more can be done here. What was found is posted for a person.
  *
  * One decision is made for a session. The exception is `hand-over`, which may follow a
  * decision whose actions were all abandoned.
  */
+import { copyFileSync } from 'node:fs';
 import path from 'node:path';
 
 import {
@@ -43,6 +46,8 @@ const USAGE = [
 
 class Refusal extends Error {}
 
+const APPLIED_PATCH = /^isolate-\d+\.applied\.patch$/;
+
 const rerun = (session: Session, pullRequest: SessionPullRequest): Action[] => {
   const runs = [...new Set(pullRequest.failingChecks.map((check) => check.run).filter((run) => run !== null))];
   if (runs.length === 0) {
@@ -58,7 +63,7 @@ const rerun = (session: Session, pullRequest: SessionPullRequest): Action[] => {
  * One action for each dependency that is named, with every update of it in the group: the
  * same dependency is often declared in several files, and they move together.
  */
-const isolate = (session: Session, pullRequest: SessionPullRequest, names: string[]): Action[] => {
+const isolate = (directory: string, session: Session, pullRequest: SessionPullRequest, names: string[]): Action[] => {
   const { marker } = pullRequest;
   if (marker.kind !== 'group') {
     throw new Refusal('The pull request is already an isolated one. Decide "fix" or "hand-over" instead.');
@@ -82,12 +87,18 @@ const isolate = (session: Session, pullRequest: SessionPullRequest, names: strin
   const branchPrefix = marker.branch.includes('/') ? marker.branch.slice(0, marker.branch.indexOf('/') + 1) : '';
   const titlePrefix = semanticPrefix(marker.title);
   const actions: Action[] = [];
-  for (const updates of byDependency.values()) {
+  for (const [dependency, updates] of byDependency) {
     const first = updates[0] as Update;
     const target = displayTarget(first);
     const branch = `${branchPrefix}${slug(first.depName)}-${slug(target)}`;
+    const id = `a${session.actions.length + actions.length + 1}`;
+    const applied = pullRequest.appliedPatches.find((patch) => patch.dependency === dependency);
+    // The name is the one fetch-state.ts gives its patches: one of another form would be a file from elsewhere.
+    if (applied !== undefined && APPLIED_PATCH.test(applied.file)) {
+      copyFileSync(path.join(directory, applied.file), actionFiles(directory, id).applied);
+    }
     actions.push({
-      id: `a${session.actions.length + actions.length + 1}`,
+      id,
       type: 'open',
       kind: 'isolated',
       status: 'pending',
@@ -152,7 +163,7 @@ const main = (): number => {
         break;
       }
       case 'isolate': {
-        actions = isolate(session, pullRequest, names);
+        actions = isolate(directory, session, pullRequest, names);
         break;
       }
       case 'fix': {

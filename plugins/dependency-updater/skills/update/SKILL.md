@@ -51,6 +51,8 @@ It creates a git worktree at the base branch and prints its path as `worktree`, 
 
 Each update names its `manager`, the `packageFile` the dependency is declared in, the `depName`, and where it goes: from `currentValue` to `newValue`, and from `currentDigest` to `newDigest` when it is pinned by a digest.
 
+Change the files with the tool that edits a file, one declaration at a time, and not with a shell command such as `sed`. Where this skill runs in CI, the shell is there for the scripts and the package manager, and whoever set the job up allowed edits through the editing tool: a workflow file changed from the shell is refused. Run the commands of this skill one by one as well, not chained into one, so that a refusal stops one step and not the action.
+
 - **Change the declaration.** Open `packageFile`, find where `depName` is declared, and replace the old value with the new one. Keep everything else on the line as it is, such as a range prefix that `newValue` already carries, or quotes.
 - **Change the digest with it.** For a dependency pinned by a digest, such as `uses: actions/checkout@<commit> # v6.0.1` or `FROM node:24-alpine@sha256:…`, replace the digest with `newDigest` and the version next to it with `newValue`. An update of type `pinDigest` adds the digest where there was none: `uses: actions/checkout@v6` becomes `uses: actions/checkout@<newDigest> # v6`. Other updates can carry a `newDigest` too, such as the checksum of an npm package. That one is written nowhere by hand: it ends up in the lock file.
 - **A dependency can be declared more than once.** Each update names one file. Within that file, update every place that declares the dependency at `currentValue`.
@@ -93,11 +95,13 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" end <sessionDirectory> <id>
 
 It saves the changes as a patch and removes the worktree. For a group it refuses when files were changed after `verify`: undo them. For an action of kind `isolated`, the changes `verify` put back are saved as a second patch, under the subject they had.
 
-When an action cannot be prepared, because an update cannot be applied or does not verify after you corrected it, give the action up and say why, then go on with the next one. Do not leave part of a group out to make the rest pass.
+When an action cannot be prepared, because an update cannot be applied, an edit it needs is refused, or it does not verify after you corrected it, give the action up and say why, then go on with the next one. Do not leave part of a group out to make the rest pass, and do not look for another way to make an edit that was refused: the reason goes into the report, for a person to decide.
 
 ```sh
 node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" abandon <sessionDirectory> <id> <reason>
 ```
+
+Every action ends prepared or abandoned before you stop. When `publish` is `caller`, nobody is there to answer a question, and an action left open fails the job that publishes the session: abandon it with what you would have asked as the reason.
 
 ## 3. Publish
 

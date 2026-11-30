@@ -158,6 +158,8 @@ When `publish` is `skill`, publish the session. Running this skill opens pull re
 node "${CLAUDE_SKILL_DIR}/../../scripts/publish.ts" <sessionDirectory> --no-automerge
 ```
 
+The script publishes to the default branch of the repository. When `baseRef` of the pull request is another branch, add `--base <baseRef>`.
+
 ## 6. Report
 
 Say what you found and what was done: the cause of the failure, the pull requests that were opened or changed, with their URLs, and what a person has to do next. An isolated pull request waits for a review. After `isolate`, also say that the group is rebuilt without the isolated dependencies the next time the `update` skill runs, and offer to run it when a user is there to answer.

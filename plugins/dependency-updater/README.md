@@ -68,6 +68,13 @@ Create a GitHub App with these repository permissions, install it on the reposit
 | Workflows | Read and write | updating actions in workflow files |
 | Actions | Read and write | running failed jobs again, and starting the update workflow |
 
+These links open the form to create the App with those permissions filled in and its webhook turned off. Give it a name, check that the four permissions are set as in the table, create it, generate a private key on its page, and install it on the repository:
+
+- For your own account: <https://github.com/settings/apps/new?url=https%3A%2F%2Fgithub.com%2Fpraha-inc%2Fclaude-marketplace&webhook_active=false&public=false&contents=write&pull_requests=write&workflows=write&actions=write>
+- For an organization, with its name in place of `ORGANIZATION`: `https://github.com/organizations/ORGANIZATION/settings/apps/new?url=https%3A%2F%2Fgithub.com%2Fpraha-inc%2Fclaude-marketplace&webhook_active=false&public=false&contents=write&pull_requests=write&workflows=write&actions=write`
+
+One App of an organization serves all of its repositories: install it on each, and store its ID and key as a variable and a secret of the organization, so that nobody has to handle the key for a single repository.
+
 #### Updating
 
 ```yaml

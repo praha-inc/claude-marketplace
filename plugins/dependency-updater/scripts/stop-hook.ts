@@ -167,7 +167,9 @@ const whatIsLeft = (session: Session, directory: string, published: boolean): st
     return 'No decision was recorded for the pull request. Find out why its checks failed, then record the decision with decide.ts.';
   }
   if (session.publish === 'skill' && 0 < session.actions.length && !published) {
-    return `Every action is prepared, but nothing was published. Run publish.ts on ${directory}.`;
+    return session.kind === 'fix'
+      ? `Every action is prepared, but nothing was published. Run publish.ts on ${directory}, with --pull-request and the pull request the skill was run for.`
+      : `Every action is prepared, but nothing was published. Run publish.ts on ${directory}.`;
   }
   return undefined;
 };

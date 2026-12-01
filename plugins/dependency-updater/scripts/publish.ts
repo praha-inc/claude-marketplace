@@ -135,6 +135,8 @@ type Context = {
   /** The base branch as it is on the remote now, which may be ahead of where the session began. */
   baseHead: string;
   defaultBranch: string;
+  /** The pull request a `fix` session is about, as whoever started this script named it, or null for an `update` session. */
+  fixOf: number | null;
   /** Whether a pull request of this session may merge on its own at all. */
   automerge: boolean;
 };
@@ -143,6 +145,30 @@ const PULL_REQUEST_FIELDS = 'id,number,url,state,title,body,headRefName,headRefO
 
 const fetchPullRequest = (number: number): PullRequest => {
   return ghJson<PullRequest>(['pr', 'view', String(number), '--json', PULL_REQUEST_FIELDS]);
+};
+
+/**
+ * The pull request `--pull-request` names: by its number or URL, or by its branch. A branch
+ * is looked up among the open pull requests into the base branch, of which there is one at
+ * most: anyone who may open a pull request can open another from the same branch into
+ * another one, and write into it what they like.
+ */
+const findNamedPullRequest = (value: string, base: string): { number: number; url: string } => {
+  type Found = { number: number; url: string; baseRefName: string; isCrossRepository: boolean };
+  const fields = 'number,url,baseRefName,isCrossRepository';
+  // It is passed to gh, which would read a value that starts with a dash as an option.
+  if (value === '' || value.startsWith('-')) {
+    throw new Error(`"${value}" does not name a pull request.`);
+  }
+  const candidates = /^\d+$/.test(value) || /^https?:\/\//.test(value)
+    ? [ghJson<Found>(['pr', 'view', value, '--json', fields])]
+    : ghJson<Found[]>(['pr', 'list', '--head', value, '--base', base, '--state', 'open', '--limit', '30', '--json', fields]);
+  const own = candidates.filter((candidate) => !candidate.isCrossRepository && candidate.baseRefName === base);
+  const [found] = own;
+  if (found === undefined || 1 < own.length) {
+    throw new Error(`"${value}" does not name one pull request of this repository into ${base}.`);
+  }
+  return found;
 };
 
 const remoteHead = (branch: string): string | null => {
@@ -446,17 +472,21 @@ const whyNotReplaceable = (branch: string, head: string): string | null => {
  * own, and the updates have to be ones of that group.
  */
 const whyIsolatedWaits = (context: Context, action: OpenAction): string | null => {
-  const source = context.session.pullRequest;
-  if (context.session.kind !== 'fix' || source === null || action.pullRequest !== null) {
+  if (context.fixOf === null || action.pullRequest !== null) {
     return 'only a pull request that a fix newly opens for a dependency of a group can';
   }
-  const group = fetchPullRequest(assertNumber(source.number));
+  const group = fetchPullRequest(context.fixOf);
   const marker = decodeMarker(group.body);
   if (group.state !== 'OPEN' || group.isCrossRepository || marker === null || marker.kind !== 'group' || marker.head !== group.headRefOid) {
     return `#${group.number} is not an open group of this plugin as it was pushed`;
   }
   if (!marker.automerge) {
     return `the Renovate configuration does not let the group of #${group.number} merge on its own`;
+  }
+  // The description is text that others may be able to write. That GitHub is set to merge
+  // the group is not: only someone who may write to the repository can turn that on.
+  if (group.autoMergeRequest === null || group.autoMergeRequest === undefined) {
+    return `GitHub is not set to merge the group of #${group.number} on its own`;
   }
   const known = new Set(marker.updates.map((update) => updateKey(update)));
   if (!action.updates.every((update) => known.has(updateKey(update)))) {
@@ -527,7 +557,7 @@ const open = (context: Context, action: OpenAction): Outcome => {
       }
     } catch (error) {
       // The pull request is opened all the same: only whether it waits was asked.
-      reason = `the pull request of its group could not be read (${errorMessage(error)})`;
+      reason = `whether it may could not be checked (${errorMessage(error)})`;
     }
     if (reason !== null) {
       automerge = false;
@@ -735,6 +765,18 @@ const handOver = (context: Context, action: CommentAction): Outcome => {
   return { action: action.id, type: action.type, result: 'done', detail: `Handed #${pullRequest.number} over with a comment.`, url: pullRequest.url, warnings };
 };
 
+/**
+ * Whether an action is one a `fix` session can hold: a new isolated pull request, or
+ * something done to the pull request the session is about. Anything else, such as closing
+ * or rebuilding another pull request, is what an `update` session does.
+ */
+const belongsToFix = (action: Action, number: number): boolean => {
+  if (action.type === 'open') {
+    return action.kind === 'isolated' && action.pullRequest === null;
+  }
+  return (action.type === 'fix' || action.type === 'rerun' || action.type === 'comment') && action.pullRequest === number;
+};
+
 const publish = (context: Context, action: Action): Outcome => {
   switch (action.type) {
     case 'open': {
@@ -813,25 +855,6 @@ const main = (): number => {
       process.stderr.write(`The session is of ${session.repository}, but this directory is a clone of ${repository.name}.\n`);
       return 1;
     }
-    // Not from the session: it would otherwise choose what it is held to. A session of the
-    // `fix` skill is prepared next to code of the dependencies, and is the fix of one pull request.
-    const fixOf = values['pull-request'];
-    if (fixOf === undefined) {
-      if (session.kind !== 'update') {
-        process.stderr.write('The session is not one of the `update` skill. Name the pull request a `fix` session is about with --pull-request.\n');
-        return 1;
-      }
-    } else {
-      if (session.kind !== 'fix' || fixOf.startsWith('-')) {
-        process.stderr.write('--pull-request names the pull request a session of the `fix` skill is about, and this session is not one.\n');
-        return 1;
-      }
-      const named = ghJson<{ number: number; url: string }>(['pr', 'view', fixOf, '--json', 'number,url']);
-      if (!new URL(named.url).pathname.toLowerCase().startsWith(`/${repository.name.toLowerCase()}/`) || session.pullRequest?.number !== named.number) {
-        process.stderr.write(`The session is not about ${named.url}, which is the pull request this run was started for.\n`);
-        return 1;
-      }
-    }
     if (run('git', ['config', 'user.name']).stdout.trim() === '' || run('git', ['config', 'user.email']).stdout.trim() === '') {
       process.stderr.write('git has no user.name or user.email to commit with. Set both, for example to the identity of the GitHub App that pushes.\n');
       return 1;
@@ -851,6 +874,28 @@ const main = (): number => {
       process.stderr.write(`The session is for the base branch ${session.baseRef}, but this run publishes to ${expectedBase}. Pass --base when another branch than the default one is meant.\n`);
       return 1;
     }
+    // Not from the session either: it would otherwise choose what it is held to. A session
+    // of the `fix` skill is prepared next to code of the dependencies, and is the fix of one
+    // pull request, which whoever starts this script names.
+    const named = values['pull-request'];
+    let fixOf: number | null = null;
+    if (named === undefined) {
+      if (session.kind !== 'update') {
+        process.stderr.write('The session is not one of the `update` skill. Name the pull request a `fix` session is about with --pull-request.\n');
+        return 1;
+      }
+    } else {
+      if (session.kind !== 'fix') {
+        process.stderr.write('--pull-request names the pull request a session of the `fix` skill is about, and this session is not one.\n');
+        return 1;
+      }
+      const found = findNamedPullRequest(named, expectedBase);
+      if (!new URL(found.url).pathname.toLowerCase().startsWith(`/${repository.name.toLowerCase()}/`) || session.pullRequest?.number !== found.number) {
+        process.stderr.write(`The session is not about ${found.url}, which is the pull request this run was started for.\n`);
+        return 1;
+      }
+      fixOf = found.number;
+    }
     git(['fetch', '--quiet', 'origin', session.baseRef]);
     const context: Context = {
       directory,
@@ -859,6 +904,7 @@ const main = (): number => {
       baseHead: git(['rev-parse', 'FETCH_HEAD']),
       defaultBranch: repository.defaultBranch,
       automerge: !values['no-automerge'],
+      fixOf,
     };
     if (run('git', ['cat-file', '-e', `${session.baseSha}^{commit}`]).status !== 0) {
       process.stderr.write(`The commit ${session.baseSha} the session began on is not in this clone. Fetch the whole history of ${session.baseRef}.\n`);
@@ -878,6 +924,10 @@ const main = (): number => {
       }
       if (action.status !== 'prepared') {
         outcomes.push({ action: action.id, type: action.type, result: 'skipped', detail: action.note ?? `The action is ${action.status}.` });
+        continue;
+      }
+      if (fixOf !== null && !belongsToFix(action, fixOf)) {
+        outcomes.push({ action: action.id, type: action.type, result: 'failed', detail: `The action is not one that the fix of #${fixOf} can hold.` });
         continue;
       }
       try {

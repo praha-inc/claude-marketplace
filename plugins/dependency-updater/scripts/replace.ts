@@ -12,6 +12,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { renovateEnvironment } from './detect.ts';
 import { git, gitRaw, isAppliedByScript, run, updateKey } from './shared.ts';
 
 import type { Replacement } from './detect.ts';
@@ -91,7 +92,7 @@ export const replacementPatch = (worktree: string, version: string, replacements
     const result = run(
       'npx',
       ['--yes', '--package', `renovate@${version}`, 'node', SCRIPT, worktree, upgradesFile, resultFile, version],
-      { cwd: worktree, env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !TOKENS.has(name))) },
+      { cwd: worktree, env: Object.fromEntries(Object.entries(renovateEnvironment(version)).filter(([name]) => !TOKENS.has(name))) },
     );
     if (result.status !== 0) {
       throw new Error(`The updates of the files under .github/ could not be applied with Renovate ${version}:\n${result.stderr.trim()}`);

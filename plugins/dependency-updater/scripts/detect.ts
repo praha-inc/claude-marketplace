@@ -196,6 +196,35 @@ const readLine = (line: string, log: Log): void => {
   }
 };
 
+const publishTimes = new Map<string, string>();
+
+/**
+ * The environment npx installs and runs a version of Renovate in. Renovate names ranges for
+ * its own dependencies, which npx would resolve to whatever is newest at that moment: a
+ * package published seconds ago, whose files the registry may not serve yet, and which
+ * nobody has run. So npm is told to resolve them as they were a minute after that version
+ * of Renovate was published, which also makes two runs of one version install the same.
+ */
+export const renovateEnvironment = (version: string): NodeJS.ProcessEnv => {
+  let published = publishTimes.get(version);
+  if (published === undefined) {
+    const result = run('npm', ['view', `renovate@${version}`, 'time', '--json']);
+    let times: unknown;
+    try {
+      times = JSON.parse(result.stdout);
+    } catch {
+      times = undefined;
+    }
+    const time = isRecord(times) ? times[version] : undefined;
+    if (result.status !== 0 || typeof time !== 'string' || Number.isNaN(Date.parse(time))) {
+      throw new Error(`When Renovate ${version} was published could not be looked up with npm:\n${result.stderr.trim() || result.stdout.trim()}`);
+    }
+    published = time;
+    publishTimes.set(version, published);
+  }
+  return { ...process.env, npm_config_before: new Date(Date.parse(published) + 60_000).toISOString() };
+};
+
 /**
  * Runs Renovate in the directory and collects what it logged. The output is read as it
  * comes and only the parts that are needed are kept.
@@ -217,7 +246,7 @@ const runRenovate = async (directory: string, reportFile: string, version: strin
   const child = spawn('npx', args, {
     cwd: directory,
     env: {
-      ...process.env,
+      ...renovateEnvironment(version),
       LOG_LEVEL: 'info',
       LOG_FORMAT: 'json',
       RENOVATE_CONFIG_FILE: GLOBAL_CONFIG,

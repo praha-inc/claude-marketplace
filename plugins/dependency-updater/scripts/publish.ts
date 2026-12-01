@@ -19,6 +19,9 @@
  *   `--pull-request`: whoever starts this script knows what it started the session for. A
  *   session that says otherwise is refused, so one that was prepared next to the code of a
  *   dependency cannot pass for one that only changed versions, or name another group.
+ * - A pull request is only one of this plugin when the account this script writes as opened
+ *   it, which GitHub says about the token. The marker in a description is text that others
+ *   can write, and the session is not asked.
  * - A branch is only replaced when this plugin pushed what is on it: the head of the pull
  *   request is still the one its marker names. A push by someone else is never overwritten.
  * - The base branch is the default branch of the repository, or the one `--base` names. It
@@ -61,18 +64,20 @@ import {
   ghJson,
   git,
   gitRaw,
+  isOpenedBy,
   isUpdate,
   PUBLISHED_LINE_PREFIX,
   readSession,
   rewritesDeclaration,
   run,
   semanticPrefix,
+  tokenAccount,
   updateKey,
   withMarker,
 } from './shared.ts';
 import { changesVersionsOnly } from './version-change.ts';
 
-import type { Action, CloseAction, CommentAction, FixAction, Marker, OpenAction, RebaseAction, RerunAction, Session, Update } from './shared.ts';
+import type { Action, Author, CloseAction, CommentAction, FixAction, Marker, OpenAction, RebaseAction, RerunAction, Session, Update } from './shared.ts';
 
 /** The names of the lock files a commit that only updates dependencies may change. */
 const LOCK_FILES = new Set([
@@ -113,6 +118,7 @@ type PullRequest = {
   state: string;
   title: string;
   body: string;
+  author: Author;
   headRefName: string;
   headRefOid: string;
   isCrossRepository: boolean;
@@ -139,9 +145,20 @@ type Context = {
   fixOf: number | null;
   /** Whether a pull request of this session may merge on its own at all. */
   automerge: boolean;
+  /** The account the token acts as, which opens the pull requests of this plugin. */
+  publisher: string;
 };
 
-const PULL_REQUEST_FIELDS = 'id,number,url,state,title,body,headRefName,headRefOid,isCrossRepository,autoMergeRequest';
+const PULL_REQUEST_FIELDS = 'id,number,url,state,title,body,author,headRefName,headRefOid,isCrossRepository,autoMergeRequest';
+
+/**
+ * Whether a pull request is one of this plugin, as far as who opened it goes: the account
+ * that publishes, from a branch of the repository. The marker in its description is not
+ * enough: anyone who may open a pull request can write one.
+ */
+const isOwn = (context: Context, pullRequest: { author: Author; isCrossRepository: boolean }): boolean => {
+  return !pullRequest.isCrossRepository && isOpenedBy(pullRequest, context.publisher);
+};
 
 const fetchPullRequest = (number: number): PullRequest => {
   return ghJson<PullRequest>(['pr', 'view', String(number), '--json', PULL_REQUEST_FIELDS]);
@@ -451,16 +468,16 @@ const comment = (number: number, body: string): void => {
  * Why a branch that exists without an open pull request may not be replaced, or null when
  * it may: what is on it is what this plugin pushed for a pull request that is closed now.
  */
-const whyNotReplaceable = (branch: string, head: string): string | null => {
-  const earlier = ghJson<{ number: number; state: string; body: string; headRefOid: string; isCrossRepository: boolean }[]>(
-    ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '30', '--json', 'number,state,body,headRefOid,isCrossRepository'],
+const whyNotReplaceable = (context: Context, branch: string, head: string): string | null => {
+  const earlier = ghJson<{ number: number; state: string; body: string; author: Author; headRefOid: string; isCrossRepository: boolean }[]>(
+    ['pr', 'list', '--head', branch, '--state', 'all', '--limit', '30', '--json', 'number,state,body,author,headRefOid,isCrossRepository'],
   );
   if (earlier.some((pullRequest) => pullRequest.state === 'OPEN')) {
     return 'A pull request was opened from the branch since the session began.';
   }
-  // Not one from a fork: its branch only shares the name, and anyone can write a marker there.
+  // Not one from a fork: its branch only shares the name. And not one of someone else: anyone can write a marker.
   const own = earlier.some((pullRequest) => {
-    return !pullRequest.isCrossRepository && decodeMarker(pullRequest.body) !== null && pullRequest.headRefOid === head;
+    return isOwn(context, pullRequest) && decodeMarker(pullRequest.body) !== null && pullRequest.headRefOid === head;
   });
   return own ? null : 'The branch exists and was not pushed by this plugin.';
 };
@@ -477,14 +494,14 @@ const whyIsolatedWaits = (context: Context, action: OpenAction): string | null =
   }
   const group = fetchPullRequest(context.fixOf);
   const marker = decodeMarker(group.body);
-  if (group.state !== 'OPEN' || group.isCrossRepository || marker === null || marker.kind !== 'group' || marker.head !== group.headRefOid) {
-    return `#${group.number} is not an open group of this plugin as it was pushed`;
+  if (group.state !== 'OPEN' || !isOwn(context, group) || marker === null || marker.kind !== 'group' || marker.head !== group.headRefOid) {
+    return `#${group.number} is not an open group that ${context.publisher} opened, as it was pushed`;
   }
   if (!marker.automerge) {
     return `the Renovate configuration does not let the group of #${group.number} merge on its own`;
   }
-  // The description is text that others may be able to write. That GitHub is set to merge
-  // the group is not: only someone who may write to the repository can turn that on.
+  // The marker is what the configuration asked for. GitHub has to be set to merge the group
+  // as well: where it is not, nothing of the group merges on its own in this repository.
   if (group.autoMergeRequest === null || group.autoMergeRequest === undefined) {
     return `GitHub is not set to merge the group of #${group.number} on its own`;
   }
@@ -513,15 +530,15 @@ const open = (context: Context, action: OpenAction): Outcome => {
   const current = remoteHead(branch);
   let existing: PullRequest | null = null;
   if (action.pullRequest === null) {
-    const reason = current === null ? null : whyNotReplaceable(branch, current);
+    const reason = current === null ? null : whyNotReplaceable(context, branch, current);
     if (reason !== null) {
       return { action: action.id, type: action.type, result: 'skipped', detail: reason };
     }
   } else {
     existing = fetchPullRequest(assertNumber(action.pullRequest));
     const marker = decodeMarker(existing.body);
-    if (existing.state !== 'OPEN' || existing.headRefName !== branch || existing.isCrossRepository) {
-      return { action: action.id, type: action.type, result: 'skipped', detail: `#${existing.number} is no longer an open pull request of the branch ${branch}.` };
+    if (existing.state !== 'OPEN' || existing.headRefName !== branch || !isOwn(context, existing)) {
+      return { action: action.id, type: action.type, result: 'skipped', detail: `#${existing.number} is not an open pull request that ${context.publisher} opened from the branch ${branch}.` };
     }
     if (marker === null || marker.kind !== action.kind || marker.head !== existing.headRefOid || current !== existing.headRefOid) {
       return { action: action.id, type: action.type, result: 'skipped', detail: `Someone else pushed to #${existing.number}, or its description lost its marker, so its branch is not replaced.` };
@@ -636,8 +653,8 @@ const fix = (context: Context, action: FixAction): Outcome => {
   const marker = decodeMarker(pullRequest.body);
   const files = actionFiles(context.directory, action.id);
   const warnings: string[] = [];
-  if (pullRequest.state !== 'OPEN' || marker === null || marker.kind !== 'isolated' || pullRequest.isCrossRepository) {
-    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open isolated pull request of this plugin.` };
+  if (pullRequest.state !== 'OPEN' || marker === null || marker.kind !== 'isolated' || !isOwn(context, pullRequest)) {
+    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open isolated pull request that ${context.publisher} opened with this plugin.` };
   }
   if (pullRequest.headRefOid !== action.head || marker.head !== action.head) {
     return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} has changed since the fix was written, so the fix is not pushed.` };
@@ -664,7 +681,10 @@ const fix = (context: Context, action: FixAction): Outcome => {
 const rebase = (context: Context, action: RebaseAction): Outcome => {
   const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
   const marker = decodeMarker(pullRequest.body);
-  if (pullRequest.state !== 'OPEN' || marker === null || pullRequest.headRefOid !== action.head || marker.head !== action.head || pullRequest.isCrossRepository) {
+  if (pullRequest.state !== 'OPEN' || marker === null || !isOwn(context, pullRequest)) {
+    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request that ${context.publisher} opened with this plugin.` };
+  }
+  if (pullRequest.headRefOid !== action.head || marker.head !== action.head) {
     return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} has changed since the session began.` };
   }
 
@@ -698,8 +718,8 @@ const rebase = (context: Context, action: RebaseAction): Outcome => {
 const close = (context: Context, action: CloseAction): Outcome => {
   const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
   const marker = decodeMarker(pullRequest.body);
-  if (pullRequest.state !== 'OPEN' || marker === null || marker.head !== pullRequest.headRefOid || pullRequest.isCrossRepository) {
-    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request this plugin still owns.` };
+  if (pullRequest.state !== 'OPEN' || marker === null || marker.head !== pullRequest.headRefOid || !isOwn(context, pullRequest)) {
+    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request that ${context.publisher} opened with this plugin and that still holds what it pushed.` };
   }
   const reason = assertText(action.reason, 'reason');
   if (context.dryRun) {
@@ -717,8 +737,8 @@ const close = (context: Context, action: CloseAction): Outcome => {
 
 const rerun = (context: Context, action: RerunAction): Outcome => {
   const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
-  if (pullRequest.state !== 'OPEN' || decodeMarker(pullRequest.body) === null) {
-    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request of this plugin.` };
+  if (pullRequest.state !== 'OPEN' || decodeMarker(pullRequest.body) === null || !isOwn(context, pullRequest)) {
+    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request that ${context.publisher} opened with this plugin.` };
   }
   // Only runs of the commit the pull request is at: the ids come from the session.
   const runs = (Array.isArray(action.runs) ? action.runs.map((id) => assertNumber(id)) : []).filter((id) => {
@@ -745,8 +765,8 @@ const rerun = (context: Context, action: RerunAction): Outcome => {
 const handOver = (context: Context, action: CommentAction): Outcome => {
   const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
   const marker = decodeMarker(pullRequest.body);
-  if (pullRequest.state !== 'OPEN' || marker === null) {
-    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request of this plugin.` };
+  if (pullRequest.state !== 'OPEN' || marker === null || !isOwn(context, pullRequest)) {
+    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request that ${context.publisher} opened with this plugin.` };
   }
   const notes = readNotes(context, action.id);
   if (notes === '') {
@@ -804,17 +824,21 @@ const publish = (context: Context, action: Action): Outcome => {
 };
 
 /**
- * Says on the pull request a `fix` session was about which of its updates were taken out,
- * and where to. The group itself is rebuilt without them by the next `update` run, which
+ * Says on the group a `fix` session was about which of its updates were taken out, and
+ * where to. The group itself is rebuilt without them by the next `update` run, which
  * finds the isolated pull requests open.
  */
 const reportIsolation = (context: Context, outcomes: Outcome[]): void => {
-  const source = context.session.pullRequest;
   const isolated = context.session.actions.filter((action): action is OpenAction => {
     return action.type === 'open' && action.kind === 'isolated'
       && outcomes.some((outcome) => outcome.action === action.id && outcome.result === 'done' && outcome.url !== undefined);
   });
-  if (context.dryRun || source === null || source.marker.kind !== 'group' || isolated.length === 0) {
+  if (context.dryRun || context.fixOf === null || isolated.length === 0) {
+    return;
+  }
+  // Which pull request, and whether it is a group, is not for the session to say.
+  const source = fetchPullRequest(context.fixOf);
+  if (source.state !== 'OPEN' || !isOwn(context, source) || decodeMarker(source.body)?.kind !== 'group') {
     return;
   }
   const lines = isolated.map((action) => {
@@ -874,13 +898,20 @@ const main = (): number => {
       process.stderr.write(`The session is for the base branch ${session.baseRef}, but this run publishes to ${expectedBase}. Pass --base when another branch than the default one is meant.\n`);
       return 1;
     }
+    // Whose pull requests are this plugin's own: those of the account this run writes as.
+    // A session that took another account's for its own was planned without knowing them.
+    const publisher = tokenAccount();
+    if (session.author !== publisher) {
+      process.stderr.write(`The session was prepared for the pull requests of ${String(session.author)}, but this run publishes as ${publisher}. Name ${publisher} in DEPENDENCY_UPDATER_AUTHOR where the session is prepared.\n`);
+      return 1;
+    }
     // Not from the session either: it would otherwise choose what it is held to. A session
     // of the `fix` skill is prepared next to code of the dependencies, and is the fix of one
     // pull request, which whoever starts this script names.
     const named = values['pull-request'];
     let fixOf: number | null = null;
     if (named === undefined) {
-      if (session.kind !== 'update') {
+      if (session.kind !== 'update' || (session.pullRequest ?? null) !== null) {
         process.stderr.write('The session is not one of the `update` skill. Name the pull request a `fix` session is about with --pull-request.\n');
         return 1;
       }
@@ -894,6 +925,11 @@ const main = (): number => {
         process.stderr.write(`The session is not about ${found.url}, which is the pull request this run was started for.\n`);
         return 1;
       }
+      const about = fetchPullRequest(found.number);
+      if (about.isCrossRepository || !isOpenedBy(about, publisher) || decodeMarker(about.body) === null) {
+        process.stderr.write(`${found.url} is not a pull request that ${publisher} opened with this plugin, so there is nothing of this plugin to fix in it.\n`);
+        return 1;
+      }
       fixOf = found.number;
     }
     git(['fetch', '--quiet', 'origin', session.baseRef]);
@@ -905,6 +941,7 @@ const main = (): number => {
       defaultBranch: repository.defaultBranch,
       automerge: !values['no-automerge'],
       fixOf,
+      publisher,
     };
     if (run('git', ['cat-file', '-e', `${session.baseSha}^{commit}`]).status !== 0) {
       process.stderr.write(`The commit ${session.baseSha} the session began on is not in this clone. Fetch the whole history of ${session.baseRef}.\n`);
@@ -939,7 +976,7 @@ const main = (): number => {
     reportIsolation(context, outcomes);
 
     const count = (result: Outcome['result']): number => outcomes.filter((outcome) => outcome.result === result).length;
-    process.stdout.write(`${JSON.stringify({ dryRun, outcomes }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ dryRun, publisher, outcomes }, null, 2)}\n`);
     process.stdout.write(`${PUBLISHED_LINE_PREFIX}${count('done')} done, ${count('skipped')} skipped, ${count('failed')} failed${dryRun ? ' (dry run)' : ''}\n`);
 
     // The directory is how stop-hook.ts tells that a session was started and not published yet.

@@ -27,6 +27,8 @@ Deal with a pull request of this plugin whose checks failed:
 
 Claude also uses the skills on its own when you ask it to update the dependencies or to look into a failing dependency update. Running a skill pushes branches and opens pull requests without asking again.
 
+The plugin only takes a pull request for its own when the account that runs it opened it: see [Whose pull requests](#whose-pull-requests). Pull requests you open this way are yours, and the ones a workflow opens as a GitHub App are the App's. Each leaves the other's alone.
+
 ### What decides the groups
 
 Your Renovate configuration does. The plugin reads from it, for each branch Renovate would create: the updates on it, the title of the pull request, its labels, and whether it may merge on its own. To put all updates of one kind together, define the groups there:
@@ -125,6 +127,8 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          # The account that opens the pull requests: the App, with its slug.
+          DEPENDENCY_UPDATER_AUTHOR: your-app-slug[bot]
         run: node .claude-marketplace/plugins/dependency-updater/scripts/plan.ts --output "${RUNNER_TEMP}/dependency-updater"
 
       - name: Prepare
@@ -205,6 +209,7 @@ jobs:
 ```
 
 - `claude_code_oauth_token` can be used in place of `anthropic_api_key`.
+- `DEPENDENCY_UPDATER_AUTHOR` names the account whose pull requests are the plugin's own: your App, as `your-app-slug[bot]`. The prepare job needs to be told, because it reads with the token of GitHub Actions and not with the one of the App. The publish job is not told: it asks GitHub which account its token acts as, and fails when the session was prepared for another. See [Whose pull requests](#whose-pull-requests).
 - `allowed_bots` names your App, with its slug in place of `your-app-slug`. The workflow that fixes starts this one with the token of the App, to rebuild a group without the dependency it just isolated, and the action does not run for a bot it was not told about. With `allowed_bots` set, the action does not let Claude run a command the allowed tools do not cover.
 - The plan is made in a step of its own, before Claude runs. Claude is then only started when an update is left to apply, and not on a day with nothing to do. It also means that what happens to the files under `.github/` is settled before Claude starts: see [Files under `.github/`](#files-under-github).
 - `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` keeps Claude Code from moving a command or an agent to the background. In a job, the session is over when Claude ends its turn, and what still runs in the background then never reports: an action that waited for it is left unprepared, which fails the publish job.
@@ -277,6 +282,8 @@ jobs:
         id: state
         env:
           GH_TOKEN: ${{ github.token }}
+          # The account that opens the pull requests: the App, with its slug.
+          DEPENDENCY_UPDATER_AUTHOR: your-app-slug[bot]
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: node .claude-marketplace/plugins/dependency-updater/scripts/fetch-state.ts "${HEAD_BRANCH}" --output "${RUNNER_TEMP}/dependency-updater"
 
@@ -352,6 +359,7 @@ jobs:
 | is behind a base branch that requires branches to be up to date | Its commits are moved onto the base branch. |
 | has no updates left | It is closed. |
 | has a commit pushed by someone else | It is left alone. |
+| was opened by another account than the one that publishes | It is left alone, and so is its branch. |
 
 ### Fixing
 
@@ -386,7 +394,7 @@ Merging on its own uses the auto-merge of GitHub, so it needs that setting turne
 
 An isolated pull request carries a change to your code. Whether that change may merge without you reading it is judged by an agent of the `fix` skill that is given the change and nothing else: not what was changed, not why, and not what the other checks of the skill said. It answers "merge" only when every part of the change is explained by what the new version changed, the behaviour of your code stays what it was, no test, configuration, script or lock file is touched, nothing new reaches the network, the environment or a process, nothing sensitive is in it, the checks run the changed lines, and it is small. Anything else waits for you, with the reasons in the description.
 
-The publish job grants it only for a pull request the fix newly opens, for updates of the group whose checks started the run, when the pull request of that group says, on GitHub, that your configuration lets it merge on its own and GitHub is set to merge it, and when the first commit is nothing but those updates. A pull request without a fix, one that is rebuilt after a conflict, and one that got a further fix or was handed over all wait.
+The publish job grants it only for a pull request the fix newly opens, for updates of the group whose checks started the run, when the pull request of that group is one the publishing account opened and says, on GitHub, that your configuration lets it merge on its own, and GitHub is set to merge it, and when the first commit is nothing but those updates. A pull request without a fix, one that is rebuilt after a conflict, and one that got a further fix or was handed over all wait.
 
 Know what this does not guard against. The judgment is made in the job that runs the code of the updated dependency, and it is passed on in the session that job writes. A dependency that was released with harmful code can therefore write both the fix and the verdict, and the publish job cannot tell. That such a release reaches your default branch is already true of a group that merges on its own. What this adds is that it can also change your own code. `minimumReleaseAge` in your Renovate configuration is the setting that keeps a release out until others have had time to notice, and a required review or a required check that reads the pull request in a job of its own, such as the [pr-reviewer](../pr-reviewer) plugin, is a second reader that the prepare job cannot write to. Run `publish.ts` with `--no-automerge` in the workflow that fixes to turn this off.
 
@@ -398,7 +406,15 @@ The publish job holds the token that can push, so it decides from the commits th
 - What a session is, and which pull request a fix is about, is what the workflow says and not what the session says: the workflow that fixes passes `--pull-request`, without which only a session that updates is accepted. A session that was prepared next to the code of a dependency can therefore not pass for one that only changed versions, and cannot name another group than the one that failed. A branch is looked up among the open pull requests into the base branch, and a session that fixes can only open isolated pull requests and act on the pull request it is about: it cannot close, rebuild or push to another one.
 - The base branch is the default branch, or the one you pass to `publish.ts` with `--base`. A branch is only replaced when this plugin pushed what is on it.
 
-The plugin knows its own pull requests by a marker in their description. Someone who may write to your repository can write such a marker, and the plugin then treats that pull request as its own: it may rebuild, close or move it. That is within what such a person can do anyway, but keep it in mind where people may open pull requests between branches of the repository without being trusted with it.
+#### Whose pull requests
+
+What a pull request of this plugin holds is kept in a marker in its description, and what was tried on it in markers in its comments. Both are text, and anyone who may open a pull request or comment on one can write a marker. So a pull request is only taken for one of this plugin when the account that publishes opened it, from a branch of the repository: the GitHub App in a workflow, or you when you run a skill yourself. In any other, the marker counts for nothing: the plugin does not rebuild, close or move it, push to its branch or comment on it, it keeps no update out of its group, and it does not let a fix merge on its own. A marker in a comment only counts when that account wrote the comment.
+
+The publish job asks GitHub which account its token acts as, and goes by that alone. The prepare job reads with another token, so the workflow names the account in `DEPENDENCY_UPDATER_AUTHOR`. Without the variable, the prepare job goes by the account of its own token, which in the workflows above is the one of GitHub Actions and not your App. It then plans as if the pull requests of the App were not there, and reports each open one that carries a marker with who opened it. The publish job refuses a session that was prepared for another account than its own, so a variable that is missing or wrong fails the run that updates instead of opening pull requests, and the run that fixes stops with who opened the pull request as its reason.
+
+It follows that everything the account opens with a marker in it is taken for the plugin's. Use an App for this plugin alone, and not one that other automation opens pull requests with from text it was given. And when you move to another App, the pull requests of the old one are no longer known: close them, and expect an update you turned down by closing its isolated pull request to be tried once more.
+
+The description of a pull request of the App can still be edited by whoever may write to your repository, and the plugin then goes by what they wrote. That is within what such a person can do anyway.
 
 It does not read the content of a lock file, and an isolated pull request can change files your checks run, such as the scripts of a `package.json`. Those run with whatever your workflows give a pull request, and wait for your review before they are merged.
 

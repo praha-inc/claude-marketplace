@@ -28,7 +28,7 @@ When `--session <directory>` was given with the command, the session was started
 
 The script prints JSON with a `decision`:
 
-- `stop`, with a `reason`: there is nothing to do, because the pull request is not one of this plugin, someone else pushed to it, its checks are still running or none failed, or it was already handed to a person. Say the reason and stop.
+- `stop`, with a `reason`: there is nothing to do, because the pull request is not one of this plugin, which includes one that another account than the one that publishes opened, someone else pushed to it, its checks are still running or none failed, or it was already handed to a person. Say the reason and stop.
 - `proceed`, with:
   - `sessionDirectory`: the directory of this session, which every later command takes.
   - `publish`: `skill` when you publish the result in step 5, `caller` when something else does.

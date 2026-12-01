@@ -25,6 +25,7 @@ import { detect, renovateVersion } from './detect.ts';
 import { replacementPatch } from './replace.ts';
 import {
   COMMENT_MARKERS,
+  commentsBy,
   currentRepository,
   decodeMarker,
   dependencyKey,
@@ -32,16 +33,19 @@ import {
   ghJson,
   git,
   isAppliedByScript,
+  isOpenedBy,
   MAX_FIX_ATTEMPTS,
   printSummary,
+  publishingAccount,
   reprintSummary,
   run,
   SESSION_DIRECTORY_PREFIX,
   setOutput,
+  strangerNote,
   writeSession,
 } from './shared.ts';
 
-import type { FailingCheck, Marker, Session, SessionPullRequest, Update } from './shared.ts';
+import type { Author, FailingCheck, Marker, Session, SessionPullRequest, Update } from './shared.ts';
 
 type Check = {
   __typename: string;
@@ -60,15 +64,15 @@ type PullRequest = {
   url: string;
   state: string;
   body: string;
+  author: Author;
   headRefName: string;
   headRefOid: string;
   baseRefName: string;
   isCrossRepository: boolean;
   statusCheckRollup: Check[] | null;
-  comments: { body: string }[];
 };
 
-const FIELDS = 'number,url,state,body,headRefName,headRefOid,baseRefName,isCrossRepository,statusCheckRollup,comments';
+const FIELDS = 'number,url,state,body,author,headRefName,headRefOid,baseRefName,isCrossRepository,statusCheckRollup';
 const FAILED_CONCLUSIONS = new Set(['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE']);
 const FAILED_STATES = new Set(['FAILURE', 'ERROR']);
 const WORKFLOW_RUN = /\/actions\/runs\/(\d+)/;
@@ -224,10 +228,17 @@ const main = async (): Promise<number> => {
     if (marker === null || pullRequest.isCrossRepository) {
       return stop('The pull request was not created by this plugin.', pullRequest);
     }
+    // The marker alone does not say so: it is text that others can write into a description.
+    const account = publishingAccount();
+    if (!isOpenedBy(pullRequest, account)) {
+      return stop(`The pull request ${strangerNote(pullRequest.author, account)}`, pullRequest);
+    }
     if (marker.head !== pullRequest.headRefOid) {
       return stop('Someone else pushed to the pull request, so it is theirs to finish.', pullRequest);
     }
-    if (pullRequest.comments.some((comment) => comment.body.includes(COMMENT_MARKERS.handOver(pullRequest.headRefOid)))) {
+    // Only what the publishing account wrote: anyone who may comment can write a marker.
+    const comments = commentsBy(pullRequest.number, account);
+    if (comments.some((comment) => comment.includes(COMMENT_MARKERS.handOver(pullRequest.headRefOid)))) {
       return stop('The pull request was already handed over to a person.', pullRequest);
     }
 
@@ -249,14 +260,15 @@ const main = async (): Promise<number> => {
     saveLogs(directory, failingChecks);
     const applied = await applyByDependency(directory, baseSha, marker);
 
-    const fixAttempts = pullRequest.comments.filter((comment) => comment.body.includes(COMMENT_MARKERS.fix)).length;
-    const rerunDone = pullRequest.comments.some((comment) => comment.body.includes(COMMENT_MARKERS.rerun(pullRequest.headRefOid)));
+    const fixAttempts = comments.filter((comment) => comment.includes(COMMENT_MARKERS.fix)).length;
+    const rerunDone = comments.some((comment) => comment.includes(COMMENT_MARKERS.rerun(pullRequest.headRefOid)));
     const session: Session = {
       tool: 'dependency-updater',
       version: 1,
       kind: 'fix',
       publish: values.output === undefined ? 'skill' : 'caller',
       repository: repository.name,
+      author: account,
       baseRef: pullRequest.baseRefName,
       baseSha,
       renovateVersion: knownRenovateVersion(),

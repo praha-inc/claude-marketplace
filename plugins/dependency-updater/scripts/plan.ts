@@ -38,15 +38,18 @@ import {
   ghJson,
   git,
   gitRaw,
+  isOpenedBy,
   printSummary,
+  publishingAccount,
   reprintSummary,
   SESSION_DIRECTORY_PREFIX,
   setOutput,
+  strangerNote,
   writeSession,
 } from './shared.ts';
 
 import type { KnownPullRequest } from './reconcile.ts';
-import type { Action, OpenAction, Session } from './shared.ts';
+import type { Action, Author, OpenAction, Session } from './shared.ts';
 
 /** How many closed pull requests are read to find isolated ones that were turned down. */
 const CLOSED_LIMIT = 200;
@@ -55,15 +58,20 @@ const OPEN_LIMIT = 500;
 const MERGEABLE_ATTEMPTS = 5;
 const MERGEABLE_DELAY = 3000;
 
-type ListedPullRequest = Omit<KnownPullRequest, 'marker'> & { body: string };
+type ListedPullRequest = Omit<KnownPullRequest, 'marker'> & { body: string; author: Author };
 
-const FIELDS = 'number,url,state,headRefName,headRefOid,isCrossRepository,mergeable,mergeStateStatus,body';
+const FIELDS = 'number,url,state,headRefName,headRefOid,isCrossRepository,mergeable,mergeStateStatus,body,author';
 
 /**
  * The open pull requests, and the closed ones that carry a marker. Open ones without a
  * marker are kept too: they show that a branch name is taken.
+ *
+ * A marker only counts in a pull request the account that publishes opened. In any other,
+ * it is text someone wrote into a description, and the pull request is read as one without
+ * a marker. The open ones of those are reported: they are also what a run sees when it was
+ * not told which account publishes.
  */
-const fetchPullRequests = async (baseRef: string): Promise<KnownPullRequest[]> => {
+const fetchPullRequests = async (baseRef: string, account: string): Promise<{ pullRequests: KnownPullRequest[]; strangers: string[] }> => {
   const listOpen = (): ListedPullRequest[] => {
     return ghJson<ListedPullRequest[]>(['pr', 'list', '--state', 'open', '--base', baseRef, '--limit', String(OPEN_LIMIT), '--json', FIELDS]);
   };
@@ -78,8 +86,19 @@ const fetchPullRequests = async (baseRef: string): Promise<KnownPullRequest[]> =
   const closed = ghJson<ListedPullRequest[]>(
     ['pr', 'list', '--state', 'closed', '--base', baseRef, '--limit', String(CLOSED_LIMIT), '--json', FIELDS],
   );
-  const known = [...open, ...closed].map(({ body, ...pullRequest }) => ({ ...pullRequest, marker: decodeMarker(body) }));
-  return known.filter((pullRequest) => pullRequest.state === 'OPEN' || pullRequest.marker !== null);
+  const strangers: string[] = [];
+  const known = [...open, ...closed].map(({ body, author, ...pullRequest }) => {
+    const marker = decodeMarker(body);
+    if (marker === null || isOpenedBy({ author }, account)) {
+      return { ...pullRequest, marker };
+    }
+    // Not one from a fork: nobody who publishes opens those, whoever is named.
+    if (pullRequest.state === 'OPEN' && !pullRequest.isCrossRepository) {
+      strangers.push(`#${pullRequest.number} ${strangerNote(author, account)}`);
+    }
+    return { ...pullRequest, marker: null };
+  });
+  return { pullRequests: known.filter((pullRequest) => pullRequest.state === 'OPEN' || pullRequest.marker !== null), strangers };
 };
 
 const fetchRemoteBranches = (): Set<string> => {
@@ -140,6 +159,7 @@ const main = async (): Promise<number> => {
     }
 
     const repository = currentRepository();
+    const author = publishingAccount();
     const baseRef = values.base ?? repository.defaultBranch;
     git(['fetch', '--quiet', 'origin', baseRef]);
     const baseSha = git(['rev-parse', 'FETCH_HEAD']);
@@ -156,12 +176,15 @@ const main = async (): Promise<number> => {
     git(['worktree', 'add', '--detach', worktree, baseSha]);
     let detection;
     let reconciliation;
+    let strangers: string[];
     const notApplied: string[] = [];
     try {
       detection = await detect(worktree);
+      const fetched = await fetchPullRequests(baseRef, author);
+      strangers = fetched.strangers;
       reconciliation = reconcile({
         branches: detection.branches,
-        pullRequests: await fetchPullRequests(baseRef),
+        pullRequests: fetched.pullRequests,
         remoteBranches: fetchRemoteBranches(),
         baseRef,
       });
@@ -193,6 +216,7 @@ const main = async (): Promise<number> => {
       kind: 'update',
       publish: values.output === undefined ? 'skill' : 'caller',
       repository: repository.name,
+      author,
       baseRef,
       baseSha,
       renovateVersion: detection.renovateVersion,
@@ -220,7 +244,7 @@ const main = async (): Promise<number> => {
       excluded: reconciliation.excluded,
       ignored: detection.ignored,
       skipped: detection.skipped,
-      problems: [...detection.problems, ...notApplied],
+      problems: [...detection.problems, ...notApplied, ...strangers],
     });
     setOutput('pending', String(pendingCount(session.actions)));
     return 0;

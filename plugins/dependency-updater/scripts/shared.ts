@@ -152,6 +152,12 @@ export type Session = {
   publish: 'skill' | 'caller';
   /** `owner/name`, which publish.ts compares with the repository it is run in. */
   repository: string;
+  /**
+   * The account whose pull requests the session took for this plugin's own. publish.ts
+   * compares it with the account it writes as: a session that was planned around the pull
+   * requests of another account knows nothing of the ones this plugin has.
+   */
+  author: string;
   baseRef: string;
   baseSha: string;
   /**
@@ -397,6 +403,87 @@ export const currentRepository = (): { name: string; defaultBranch: string } => 
     ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef'],
   );
   return { name: repository.nameWithOwner, defaultBranch: repository.defaultBranchRef?.name ?? 'main' };
+};
+
+/** Who opened a pull request, as `gh` reports it, or null when the account is gone. */
+export type Author = { login: string } | null;
+
+/**
+ * The name of an account the way GitHub names whoever a token acts as, which is `<slug>[bot]`
+ * for an App. `gh` reports an App that opened a pull request as `app/<slug>`. In lower case:
+ * GitHub does not tell the cases of a name apart.
+ */
+export const accountName = (login: string): string => {
+  const name = login.trim().toLowerCase();
+  return name.startsWith('app/') ? `${name.slice('app/'.length)}[bot]` : name;
+};
+
+/** What the name of an account looks like. Anything else, such as a slug that was left empty, names nobody. */
+const ACCOUNT = /^[a-z0-9][a-z0-9_-]*(?:\[bot\])?$/;
+
+const assertAccount = (name: string, source: string): string => {
+  if (!ACCOUNT.test(name)) {
+    throw new Error(`"${name}", which ${source}, is not the name of an account. An App is named as its slug followed by [bot].`);
+  }
+  return name;
+};
+
+/** Who opened a pull request, for a message. */
+const authorName = (author: Author): string => {
+  return author === null || author.login === '' ? 'an account that is gone' : accountName(author.login);
+};
+
+/** Whether an account opened a pull request. The account is named as `accountName` writes it. */
+export const isOpenedBy = (pullRequest: { author: Author }, account: string): boolean => {
+  const login = pullRequest.author?.login ?? '';
+  return ACCOUNT.test(account) && login !== '' && accountName(login) === account;
+};
+
+/**
+ * The comments on a pull request that an account wrote. What was tried on a pull request is
+ * read from markers in comments, and anyone who may comment can write one of those too.
+ * Read through the API for issues, which names an App the way its token is named.
+ */
+export const commentsBy = (number: number, account: string): string[] => {
+  const lines = gh(['api', '--paginate', `repos/{owner}/{repo}/issues/${number}/comments`, '--jq', '.[] | [.user.login, .body] | @json']);
+  return lines.split('\n').filter((line) => line !== '').flatMap((line) => {
+    const [login, body] = JSON.parse(line) as [string | null, string | null];
+    return login !== null && body !== null && accountName(login) === account ? [body] : [];
+  });
+};
+
+/** The account the token of this run acts as, which is the one that opens what it publishes. */
+export const tokenAccount = (): string => {
+  const login = gh(['api', 'graphql', '-f', 'query=query { viewer { login } }', '--jq', '.data.viewer.login']);
+  if (login === '') {
+    throw new Error('GitHub did not say which account the token acts as.');
+  }
+  return assertAccount(accountName(login), 'GitHub names as the account of the token');
+};
+
+/** The variable that names the account that publishes, for a run that reads with another token. */
+const AUTHOR_VARIABLE = 'DEPENDENCY_UPDATER_AUTHOR';
+
+/**
+ * The account whose pull requests a script that only reads takes for this plugin's own. A
+ * marker in a description is text that others can write, so a pull request is only one of
+ * this plugin when the account that publishes opened it. That is the account of the token,
+ * unless the session is published by a job with another one, which the variable then names.
+ * publish.ts does not read the variable: it goes by its own token alone.
+ */
+export const publishingAccount = (): string => {
+  const named = (process.env[AUTHOR_VARIABLE] ?? '').trim();
+  return named === '' ? tokenAccount() : assertAccount(accountName(named), `${AUTHOR_VARIABLE} holds`);
+};
+
+/**
+ * What is said of a pull request that carries a marker and was opened by another account,
+ * to follow what names the pull request. It is also what a run reports of every pull
+ * request of this plugin when it was not told which account publishes.
+ */
+export const strangerNote = (author: Author, account: string): string => {
+  return `carries the marker of this plugin, but was opened by ${authorName(author)} and not by ${account}, so it is not taken for one of this plugin. `
+    + `When ${account} is not the account that publishes, name the one that does in ${AUTHOR_VARIABLE}.`;
 };
 
 export const sessionFile = (directory: string): string => {

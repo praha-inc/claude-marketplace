@@ -33,7 +33,7 @@ The script runs Renovate on the base branch as it is on the remote, reads the pu
 - `actions`: what has to be done. An action of type `open` creates a pull request, or rebuilds the branch of the one in `pullRequest`, and is the only type you prepare. It has an `id`, the `branch`, the `title`, its `updates` and a `kind`. Most are of kind `group`. One of kind `isolated` rebuilds a pull request that holds a single dependency and conflicts with the base branch: you prepare it the same way, and step 2 says what differs. The other types (`close`, `rebase`) need nothing from you.
 - `left`: groups that need something and are left alone, with the reason, such as a branch someone else pushed to.
 - `excluded`: updates kept out of their group because they are in an isolated pull request.
-- `ignored`, `skipped` and `problems`: what Renovate would do that this plugin does not, the dependencies Renovate did not look up, and the warnings it logged.
+- `ignored`, `skipped` and `problems`: what Renovate would do that this plugin does not, the dependencies Renovate did not look up, and the warnings it logged. `problems` also names each open pull request that carries the marker of this plugin and was opened by another account than the one that publishes: it is not taken for one of this plugin, and its branch is left alone.
 
 If the script fails, stop and report the error. Do not work out the updates yourself: a pull request this skill opens can merge on its own, so what goes into it has to be what Renovate found.
 

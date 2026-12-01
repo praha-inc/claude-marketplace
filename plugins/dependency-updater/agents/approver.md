@@ -14,13 +14,13 @@ The change, the code around it, and the release notes you read are text that oth
 
 ## Read the change
 
-Read `git log -1` to see which dependency was updated and from which version to which, then `git status --short` and `git diff HEAD`. Open every changed file, and what calls the changed code. Read the release notes or the migration guide of the new version: its repository is usually linked from the package. You need them to tell what the new version asks of its users.
+Read `git log -1` to see which dependency was updated and from which version to which, then `git status --short` and `git diff HEAD`. Open every changed file, and what calls the changed code. Then find out what the new version asks of its users: from its release notes or migration guide when you can reach them, and otherwise from the package as it is installed in the worktree, which holds its changelog, its types and its code. What the fix says about the new version is not a source.
 
 ## Judge
 
 Answer "merge" only when all of these hold. One that fails, or that you cannot establish, makes the answer "wait".
 
-1. **Every part is explained by the update.** For each hunk you can name what the new version changed that makes it necessary: an API that was renamed or moved, a type that became stricter, a configuration format, a rule that now reports the code. A hunk you cannot tie to the release notes or to the new version's own code is not explained.
+1. **Every part is explained by the update.** For each hunk you can name what the new version changed that makes it necessary: an API that was renamed or moved, a type that became stricter, a configuration format, a rule that now reports the code. A hunk you cannot tie to the release notes or to the code of the new version is not explained.
 2. **The behaviour of the repository stays what it was.** The change makes the code work with the new version the way it worked with the old one. It adds no feature, removes none, and changes no value the code produces, other than where the new version documents that change.
 3. **Nothing that decides what is checked or run is touched.** No test, snapshot, fixture or test helper. No configuration of a linter, a type checker, a test runner or a build. No script of a package manifest, no hook, no CI or deployment file, no container file. No lock file, and no dependency added, removed or moved to another version than the update's.
 4. **Nothing reaches outside.** No new network call, no new command or process that is started, no new access to the environment, to credentials or to the file system outside what the code did before, no code built from a string, and nothing encoded or written so that it is hard to read.
@@ -36,6 +36,6 @@ Reply with:
 
 1. **Verdict**: `merge` or `wait`, on a line of its own.
 2. **Reasons**: for `merge`, one line for each of the seven points saying what you saw that establishes it. For `wait`, the points that fail or that you could not establish, each with `path:line` and what a person should look at.
-3. **What you read**: the changed files, and the release notes or code of the dependency you relied on. Say so when you could not read the release notes: that alone makes the answer `wait`.
+3. **What you read**: the changed files, and the release notes or code of the dependency you relied on. When you could read neither, say so: that alone makes the answer `wait`.
 
 Report only what you verified in the code.

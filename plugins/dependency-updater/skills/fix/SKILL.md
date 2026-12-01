@@ -127,6 +127,8 @@ Read the release notes and the migration guide of the new version before you gue
 
 Run the checks that failed until they pass, then the other checks of the project, since a fix can break something else.
 
+When `publish` is `caller`, the session is over when you end your turn, and nothing wakes it: an agent that is started below has to report within the turn. If one is moved to the background all the same, do not end the turn to wait for it. Abandon the action, and say in the reason that the agent ran in the background.
+
 Then start the `dependency-updater:verifier` agent. Give it only the path of the worktree and the names of the checks that failed. Do not tell it what you changed or why: it reads the change the way a reviewer will, and reports whether it keeps to the rules above. Correct what it reports and run it again until it finds nothing.
 
 ### Judge whether it may merge on its own (type `open` only)

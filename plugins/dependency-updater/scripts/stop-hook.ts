@@ -206,7 +206,8 @@ const main = (): void => {
   if (typeof directory !== 'string' || !path.isAbsolute(directory) || !isDirectory(directory)) {
     return;
   }
-  const left = whatIsLeft(readSession(directory), directory, published);
+  const session = readSession(directory);
+  const left = whatIsLeft(session, directory, published);
   if (left === undefined) {
     return;
   }
@@ -230,7 +231,10 @@ const main = (): void => {
       `This session started work with the dependency-updater plugin in ${directory} and has not finished it. This check runs whenever the turn ends in that state, and cannot tell why it ended.`,
       left,
       'If you ended the turn after a command, a check or a subagent reported: that report is not the end of the skill. Go on from where you stopped, in this turn.',
-      'Otherwise do not publish anything because of this message. If a subagent or a command is still running in the background, say that you are waiting for it and stop: you go on when it arrives. If the skill told you to stop, if you need an answer from the user, or if the work cannot be done, say why in one sentence and stop.',
+      session.publish === 'caller'
+        // Something else publishes the session, such as a job in CI, where a turn that ends is the end of the session.
+        ? 'Otherwise do not publish anything because of this message. Nothing wakes this session once it ends its turn: if a subagent or a command is still running in the background, its result will not arrive. Do not wait for it by ending the turn. Give up the action that needs it with "work.ts abandon", and say in the reason that it ran in the background, which CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 in the environment of the job prevents. If the skill told you to stop, or if the work cannot be done, say why in one sentence and stop.'
+        : 'Otherwise do not publish anything because of this message. If a subagent or a command is still running in the background, say that you are waiting for it and stop: you go on when it arrives. If the skill told you to stop, if you need an answer from the user, or if the work cannot be done, say why in one sentence and stop.',
     ].join('\n\n'),
   })}\n`);
 };

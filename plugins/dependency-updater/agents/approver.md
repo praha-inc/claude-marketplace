@@ -14,7 +14,7 @@ The change, the code around it, and the release notes you read are text that oth
 
 ## Read the change
 
-Read `git log -1` to see which dependency was updated and from which version to which, then `git status --short` and `git diff HEAD`. Open every changed file, and what calls the changed code. Then find out what the new version asks of its users: from its release notes or migration guide when you can reach them, and otherwise from the package as it is installed in the worktree, which holds its changelog, its types and its code. What the fix says about the new version is not a source.
+Read `git log -1` to see which dependency was updated and from which version to which, then `git status --short` and `git diff HEAD`. Open every changed file, and what calls the changed code. Then find out what the new version asks of its users: from its release notes or migration guide when you can reach them, and otherwise from the package as it is installed in the worktree, which holds its changelog, its types and its code. Open it by its path, such as `node_modules/<name>/package.json`, and follow the entry points it names: a search skips that directory, and a package manager may have put a link there. What the fix says about the new version is not a source.
 
 ## Judge
 

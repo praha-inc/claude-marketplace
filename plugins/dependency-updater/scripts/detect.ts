@@ -204,6 +204,9 @@ const publishTimes = new Map<string, string>();
  * package published seconds ago, whose files the registry may not serve yet, and which
  * nobody has run. So npm is told to resolve them as they were a minute after that version
  * of Renovate was published, which also makes two runs of one version install the same.
+ *
+ * Renovate inherits the setting. It looks versions up over HTTP itself and starts no npm
+ * in a run that only looks up, which is the only kind this plugin makes.
  */
 export const renovateEnvironment = (version: string): NodeJS.ProcessEnv => {
   let published = publishTimes.get(version);

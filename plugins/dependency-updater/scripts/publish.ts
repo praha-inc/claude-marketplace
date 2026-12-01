@@ -4,7 +4,10 @@
  * changes anything on GitHub, and it runs no code of the repository or of its dependencies,
  * so it can run in a job of its own that holds the token to write with.
  *
- * Usage: node publish.ts <session directory> [--dry-run] [--no-automerge] [--base <branch>]
+ * Usage: node publish.ts <session directory> [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>]
+ *
+ * `--pull-request` names the pull request whose failed checks a `fix` session deals with.
+ * It is required for a `fix` session, and a session of the other kind is refused with it.
  *
  * With `--dry-run`, the commits are built, which shows that the patches apply, and what
  * would be done is printed. Nothing is pushed and nothing on GitHub is changed.
@@ -12,6 +15,10 @@
  * The session may come from a job that ran code of the dependencies it updates, so it is
  * not taken at its word. What it cannot be trusted with is decided from the options of this
  * script, from GitHub and from the commits themselves:
+ * - What kind of session it is, and which pull request a `fix` session is about, come from
+ *   `--pull-request`: whoever starts this script knows what it started the session for. A
+ *   session that says otherwise is refused, so one that was prepared next to the code of a
+ *   dependency cannot pass for one that only changed versions, or name another group.
  * - A branch is only replaced when this plugin pushed what is on it: the head of the pull
  *   request is still the one its marker names. A push by someone else is never overwritten.
  * - The base branch is the default branch of the repository, or the one `--base` names. It
@@ -26,7 +33,8 @@
  * - An isolated pull request carries changes to the code. It merges on its own only when
  *   it is newly opened by a `fix` session that asks for it, for a dependency taken out of a
  *   group that merges on its own, which is read from the pull request of the group on
- *   GitHub and not from the session. Whether its changes are fit to merge unread is the
+ *   GitHub and not from the session, and when its first commit is nothing but the updates
+ *   of that group. Whether the changes after it are fit to merge unread is the
  *   judgment of the session, which this script cannot check: the job that prepared it ran
  *   the code of the dependency. `--no-automerge` is how a repository declines that.
  *
@@ -510,7 +518,17 @@ const open = (context: Context, action: OpenAction): Outcome => {
     warnings.push('The commit changes more than lock files and the versions in the files of its updates, so the pull request does not merge on its own.');
   }
   if (automerge && action.kind === 'isolated') {
-    const reason = commits.length === 1 ? 'it holds no fix' : whyIsolatedWaits(context, action);
+    let reason: string | null;
+    try {
+      reason = commits.length === 1 ? 'it holds no fix' : whyIsolatedWaits(context, action);
+      // The commit of the update is held to what a group is held to. Only the fix rests on the session.
+      if (reason === null && !onlyUpdates(session.baseSha, `${head}~1`, action.updates)) {
+        reason = 'its first commit changes more than lock files and the versions in the files of its updates';
+      }
+    } catch (error) {
+      // The pull request is opened all the same: only whether it waits was asked.
+      reason = `the pull request of its group could not be read (${errorMessage(error)})`;
+    }
     if (reason !== null) {
       automerge = false;
       warnings.push(`The pull request was asked to merge on its own, but waits for a person: ${reason}.`);
@@ -776,12 +794,13 @@ const main = (): number => {
       'dry-run': { type: 'boolean', default: false },
       'no-automerge': { type: 'boolean', default: false },
       'base': { type: 'string' },
+      'pull-request': { type: 'string' },
     },
     allowPositionals: true,
   });
   const [target] = positionals;
   if (target === undefined) {
-    process.stderr.write('Usage: node publish.ts <session directory> [--dry-run] [--no-automerge] [--base <branch>]\n');
+    process.stderr.write('Usage: node publish.ts <session directory> [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>]\n');
     return 1;
   }
 
@@ -793,6 +812,25 @@ const main = (): number => {
     if (repository.name !== session.repository) {
       process.stderr.write(`The session is of ${session.repository}, but this directory is a clone of ${repository.name}.\n`);
       return 1;
+    }
+    // Not from the session: it would otherwise choose what it is held to. A session of the
+    // `fix` skill is prepared next to code of the dependencies, and is the fix of one pull request.
+    const fixOf = values['pull-request'];
+    if (fixOf === undefined) {
+      if (session.kind !== 'update') {
+        process.stderr.write('The session is not one of the `update` skill. Name the pull request a `fix` session is about with --pull-request.\n');
+        return 1;
+      }
+    } else {
+      if (session.kind !== 'fix' || fixOf.startsWith('-')) {
+        process.stderr.write('--pull-request names the pull request a session of the `fix` skill is about, and this session is not one.\n');
+        return 1;
+      }
+      const named = ghJson<{ number: number; url: string }>(['pr', 'view', fixOf, '--json', 'number,url']);
+      if (!new URL(named.url).pathname.toLowerCase().startsWith(`/${repository.name.toLowerCase()}/`) || session.pullRequest?.number !== named.number) {
+        process.stderr.write(`The session is not about ${named.url}, which is the pull request this run was started for.\n`);
+        return 1;
+      }
     }
     if (run('git', ['config', 'user.name']).stdout.trim() === '' || run('git', ['config', 'user.email']).stdout.trim() === '') {
       process.stderr.write('git has no user.name or user.email to commit with. Set both, for example to the identity of the GitHub App that pushes.\n');

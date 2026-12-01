@@ -169,6 +169,19 @@ const applyByDependency = async (
   return { patches, problems };
 };
 
+/**
+ * The version of Renovate for the session to keep to, or an empty text when npm does not
+ * say: reading the state of a pull request does not depend on it, and work.ts looks the
+ * version up itself when the session names none.
+ */
+const knownRenovateVersion = (): string => {
+  try {
+    return renovateVersion();
+  } catch {
+    return '';
+  }
+};
+
 const stop = (reason: string, pullRequest?: PullRequest): number => {
   printSummary(null, {
     sessionDirectory: null,
@@ -246,7 +259,7 @@ const main = async (): Promise<number> => {
       repository: repository.name,
       baseRef: pullRequest.baseRefName,
       baseSha,
-      renovateVersion: renovateVersion(),
+      renovateVersion: knownRenovateVersion(),
       baseline: [],
       pullRequest: {
         number: pullRequest.number,

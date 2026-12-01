@@ -311,8 +311,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      # The same steps as in the workflow above, up to and including "Publish".
-      # Add --no-automerge to publish.ts to have every fix wait for a person.
+      # The same steps as in the workflow above, up to and including "Publish", except that
+      # publish.ts is told which pull request the run is about, with the branch from the event:
+      #   env:
+      #     HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      #   run: node .../publish.ts "${RUNNER_TEMP}/dependency-updater" --pull-request "${HEAD_BRANCH}"
+      # Add --no-automerge to have every fix wait for a person.
 
       # Rebuilds the group without the dependencies that were just isolated.
       - name: Update the groups
@@ -377,7 +381,7 @@ Merging on its own uses the auto-merge of GitHub, so it needs that setting turne
 
 An isolated pull request carries a change to your code. Whether that change may merge without you reading it is judged by an agent of the `fix` skill that is given the change and nothing else: not what was changed, not why, and not what the other checks of the skill said. It answers "merge" only when every part of the change is explained by what the new version changed, the behaviour of your code stays what it was, no test, configuration, script or lock file is touched, nothing new reaches the network, the environment or a process, nothing sensitive is in it, the checks run the changed lines, and it is small. Anything else waits for you, with the reasons in the description.
 
-The publish job grants it only for a pull request the fix newly opens, for updates of a group whose pull request says, on GitHub, that your configuration lets it merge on its own. A pull request without a fix, one that is rebuilt after a conflict, and one that got a further fix or was handed over all wait.
+The publish job grants it only for a pull request the fix newly opens, for updates of the group whose checks started the run, when the pull request of that group says, on GitHub, that your configuration lets it merge on its own, and when the first commit is nothing but those updates. A pull request without a fix, one that is rebuilt after a conflict, and one that got a further fix or was handed over all wait.
 
 Know what this does not guard against. The judgment is made in the job that runs the code of the updated dependency, and it is passed on in the session that job writes. A dependency that was released with harmful code can therefore write both the fix and the verdict, and the publish job cannot tell. That such a release reaches your default branch is already true of a group that merges on its own. What this adds is that it can also change your own code. `minimumReleaseAge` in your Renovate configuration is the setting that keeps a release out until others have had time to notice, and a required review or a required check that reads the pull request in a job of its own, such as the [pr-reviewer](../pr-reviewer) plugin, is a second reader that the prepare job cannot write to. Run `publish.ts` with `--no-automerge` in the workflow that fixes to turn this off.
 
@@ -386,6 +390,7 @@ Know what this does not guard against. The judgment is made in the job that runs
 The publish job holds the token that can push, so it decides from the commits themselves, not from what the prepare job says about them:
 
 - A file under `.github/` is only changed in the versions it names, such as the version of an action, and an action is only moved to a commit that a tag or a branch of its repository points to. A workflow runs with the secrets of your repository as soon as its branch is pushed, so any other change to one is refused, and is yours to make.
+- What a session is, and which pull request a fix is about, is what the workflow says and not what the session says: the workflow that fixes passes `--pull-request`, without which only a session that updates is accepted. A session that was prepared next to the code of a dependency can therefore not pass for one that only changed versions, and cannot name another group than the one that failed.
 - The base branch is the default branch, or the one you pass to `publish.ts` with `--base`. A branch is only replaced when this plugin pushed what is on it.
 
 It does not read the content of a lock file, and an isolated pull request can change files your checks run, such as the scripts of a `package.json`. Those run with whatever your workflows give a pull request, and wait for your review before they are merged.

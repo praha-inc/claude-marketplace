@@ -91,7 +91,14 @@ const isolate = (directory: string, session: Session, pullRequest: SessionPullRe
   const branchOf = (update: Update, withSource: boolean): string => {
     return `${branchPrefix}${slug(update.depName)}-${withSource ? `${slug(update.datasource)}-` : ''}${slug(displayTarget(update))}`;
   };
-  const plain = [...byDependency.values()].map((updates) => branchOf(updates[0] as Update, false));
+  // Looked for among all dependencies of the group: the other one may be isolated by a later run.
+  const firstOfEach = new Map<string, Update>();
+  for (const update of marker.updates) {
+    if (!firstOfEach.has(dependencyKey(update))) {
+      firstOfEach.set(dependencyKey(update), update);
+    }
+  }
+  const plain = [...firstOfEach.values()].map((update) => branchOf(update, false));
   const actions: Action[] = [];
   for (const [dependency, updates] of byDependency) {
     const first = updates[0] as Update;

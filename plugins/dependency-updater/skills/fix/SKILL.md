@@ -173,8 +173,10 @@ When `publish` is `caller`, stop here: something else publishes the session, suc
 When `publish` is `skill`, publish the session. Running this skill opens pull requests and pushes to isolated ones without asking again.
 
 ```sh
-node "${CLAUDE_SKILL_DIR}/../../scripts/publish.ts" <sessionDirectory>
+node "${CLAUDE_SKILL_DIR}/../../scripts/publish.ts" <sessionDirectory> --pull-request <number of the pull request>
 ```
+
+`--pull-request` is the pull request this skill was run for, as the user or the workflow named it, and not a value read from the session.
 
 Add `--no-automerge` when the user wants every fix to wait for them.
 

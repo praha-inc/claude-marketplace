@@ -148,8 +148,8 @@ const applyByDependency = async (
   }
 
   const worktree = path.join(directory, 'worktrees', 'base');
-  git(['worktree', 'add', '--detach', worktree, baseSha]);
   try {
+    git(['worktree', 'add', '--detach', worktree, baseSha]);
     const detection = await detect(worktree);
     for (const [index, [dependency, updates]] of concerned.entries()) {
       const { patch, failed } = replacementPatch(worktree, detection.replacements, updates);
@@ -163,7 +163,8 @@ const applyByDependency = async (
   } catch (error) {
     problems.push(`What isolating a dependency changes in the files under .github/ could not be worked out: ${errorMessage(error)}`);
   } finally {
-    git(['worktree', 'remove', '--force', worktree]);
+    // Not checked: the worktree is not there when it could not be created.
+    run('git', ['worktree', 'remove', '--force', worktree]);
   }
   return { patches, problems };
 };

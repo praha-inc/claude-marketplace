@@ -355,7 +355,7 @@ A fix is tried at most twice on one isolated pull request. After that, and whene
 
 ### Files under `.github/`
 
-Claude does not change a file under `.github/`. A workflow decides what runs with the secrets of your repository, and where Claude runs in CI it is not allowed to edit one. The updates of those files, such as the version of an action, the commit it is pinned to, a `node-version` or the image of a runner, are applied by a script, with the code Renovate itself applies them with, from what Renovate reported and nothing else. The file comes out as it would in a pull request of Renovate.
+Claude does not edit a file under `.github/`. A lock file there is still updated with the package manager. A workflow decides what runs with the secrets of your repository, and where Claude runs in CI it is not allowed to edit one. The updates of those files, such as the version of an action, the commit it is pinned to, a `node-version` or the image of a runner, are applied by a script, with the code Renovate itself applies them with, from what Renovate reported and nothing else. The file comes out as it would in a pull request of Renovate.
 
 The script does this when a session begins: with the plan when updating, and when the state of a failing pull request is read, for each dependency that could be isolated. In the workflows above that is a step before Claude is started. An update the script cannot place is not applied by other means: its group is not opened, and the result of the run says why.
 
@@ -383,7 +383,7 @@ It does not read the content of a lock file, and an isolated pull request can ch
 
 While an isolated pull request is open, updates of that dependency of the same type stay out of their group. Merge it to finish the update. Close it without merging to turn that version down: it then stays out of the group, and the next version is tried in the group again.
 
-An isolated pull request conflicts with the base branch as soon as another update that changes the lock file is merged. The next update then rebuilds its branch: the update is applied to the base branch again, and the changes that made it pass are put back as they were, without being run or adapted. A comment says so, because the commits you may have read are replaced. When those changes no longer apply, or when someone else pushed to the branch, the pull request is left as it is.
+An isolated pull request conflicts with the base branch as soon as another update that changes the lock file is merged. The next update then rebuilds its branch: the update is applied to the base branch again, and the changes that made it pass are put back as they were, as one commit, without being run or adapted. A comment says so, because the commits you may have read are replaced. When those changes no longer apply, or when someone else pushed to the branch, the pull request is left as it is.
 
 ## Notes
 

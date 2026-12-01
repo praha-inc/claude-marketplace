@@ -92,7 +92,7 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" begin <sessionDirectory> <id>
 
 It creates a worktree and prints its path: at the base branch for an action of type `open`, and at the head of the pull request for one of type `fix`. Make every change inside that worktree.
 
-For an action of type `open`, it also puts in place what the updates change in the files under `.github/`, and prints those files as `appliedByScript`. A script does that, with the code Renovate itself applies an update with, because a workflow decides what runs with the secrets of the repository. Do not change a file under `.github/` yourself, in any way.
+For an action of type `open`, it also puts in place what the updates change in the files under `.github/`, and prints those files as `appliedByScript`. A script does that, with the code Renovate itself applies an update with, because a workflow decides what runs with the secrets of the repository. Do not edit a file under `.github/` yourself, in any way. A lock file there is still the package manager's to update.
 
 ### Apply the update (type `open` only)
 

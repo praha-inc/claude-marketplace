@@ -170,12 +170,16 @@ const main = async (): Promise<number> => {
         if (action.type !== 'open') {
           continue;
         }
+        // The directory may have held a session before, whose files are not this action's.
+        const files = actionFiles(directory, action.id);
+        rmSync(files.applied, { force: true });
+        rmSync(files.carried, { force: true });
         if (action.kind === 'isolated') {
           carryFix(directory, action, baseSha);
         }
         const { patch, failed } = replacementPatch(worktree, detection.replacements, action.updates);
         if (patch !== null) {
-          writeFileSync(actionFiles(directory, action.id).applied, patch);
+          writeFileSync(files.applied, patch);
         }
         notApplied.push(...failed.map((reason) => `${action.id}: ${reason}`));
       }

@@ -51,7 +51,7 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" begin <sessionDirectory> <id>
 
 It creates a git worktree at the base branch and prints its path as `worktree`, with the `updates` again. Make every change of this action inside that worktree, and nowhere else. The working tree of the user is not touched by this skill.
 
-It also puts in place what the updates change in the files under `.github/`, and prints those files as `appliedByScript`. They are done: do not change a file under `.github/` yourself, in any way.
+It also puts in place what the updates change in the files under `.github/`, and prints those files as `appliedByScript`. They are done: do not edit a file under `.github/` yourself, in any way. A lock file there is still the package manager's to update, as below.
 
 `end` and `abandon` remove the worktree. A shell that is still inside it then has no directory, and its next command does not run: when a command has to run in the worktree, such as the package manager, go back to where you started before either of the two.
 

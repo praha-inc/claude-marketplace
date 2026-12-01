@@ -83,6 +83,9 @@ const main = async (): Promise<number> => {
     try {
       const replaced = await doAutoReplace(upgrade, content, false, first);
       writeFileSync(file, replaced ?? content);
+      if (replaced === null) {
+        failed.push(`${depName} in ${packageFile}: Renovate did not apply the update.`);
+      }
     } catch {
       // Renovate throws the same error whatever kept it from placing the update.
       writeFileSync(file, content);

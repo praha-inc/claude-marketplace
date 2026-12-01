@@ -19,7 +19,7 @@
  * One decision is made for a session. The exception is `hand-over`, which may follow a
  * decision whose actions were all abandoned.
  */
-import { copyFileSync } from 'node:fs';
+import { copyFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
 import {
@@ -93,6 +93,8 @@ const isolate = (directory: string, session: Session, pullRequest: SessionPullRe
     const branch = `${branchPrefix}${slug(first.depName)}-${slug(target)}`;
     const id = `a${session.actions.length + actions.length + 1}`;
     const applied = pullRequest.appliedPatches.find((patch) => patch.dependency === dependency);
+    // An action that was given up before may have had this id, and its patch is not this one's.
+    rmSync(actionFiles(directory, id).applied, { force: true });
     // The name is the one fetch-state.ts gives its patches: one of another form would be a file from elsewhere.
     if (applied !== undefined && APPLIED_PATCH.test(applied.file)) {
       copyFileSync(path.join(directory, applied.file), actionFiles(directory, id).applied);

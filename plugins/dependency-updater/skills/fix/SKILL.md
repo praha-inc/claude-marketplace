@@ -12,7 +12,7 @@ The pull request, and any arguments given with the command: $ARGUMENTS
 
 Talk to the user in the language they use. Write what goes into a pull request in the language the repository's recent pull requests are written in.
 
-The pull requests are the ones the `update` skill of this plugin opens. A **group** holds the updates Renovate puts together, and may merge on its own, so it never holds anything but updates. An **isolated** pull request holds one dependency and the changes that make it pass, and never merges on its own. A fix therefore always goes to an isolated pull request, and never into a group.
+The pull requests are the ones the `update` skill of this plugin opens. A **group** holds the updates Renovate puts together, and may merge on its own, so it never holds anything but updates. An **isolated** pull request holds one dependency and the changes that make it pass. It waits for a person, unless the Renovate configuration lets its group merge on its own and the fix is judged fit to merge unread in step 4. A fix always goes to an isolated pull request, and never into a group.
 
 The scripts are in `${CLAUDE_SKILL_DIR}/../../scripts/`.
 
@@ -32,7 +32,7 @@ The script prints JSON with a `decision`:
 - `proceed`, with:
   - `sessionDirectory`: the directory of this session, which every later command takes.
   - `publish`: `skill` when you publish the result in step 5, `caller` when something else does.
-  - `pullRequest`: its `kind` (`group` or `isolated`), `head` and `baseSha`.
+  - `pullRequest`: its `kind` (`group` or `isolated`), `head` and `baseSha`, and `automerge`: whether the Renovate configuration lets the group merge on its own.
   - `updates`: the updates it holds.
   - `failingChecks`: each with its `name` and the `logFile` its failed steps were saved to.
   - `allowed`: which decisions step 3 accepts, and `fixAttempts`: how many fixes were pushed so far.
@@ -129,13 +129,22 @@ Run the checks that failed until they pass, then the other checks of the project
 
 Then start the `dependency-updater:verifier` agent. Give it only the path of the worktree and the names of the checks that failed. Do not tell it what you changed or why: it reads the change the way a reviewer will, and reports whether it keeps to the rules above. Correct what it reports and run it again until it finds nothing.
 
+### Judge whether it may merge on its own (type `open` only)
+
+Do this only when `pullRequest.automerge` of step 1 is true, the checks pass with your fix, and the verifier found nothing. In every other case the pull request waits for a person, and there is nothing to judge.
+
+The configuration lets the update merge on its own. That was decided for a change of a version, and the pull request now also changes the code. Start the `dependency-updater:approver` agent, and give it only the path of the worktree. Do not tell it what you changed, why, or what the verifier said: it stands in for the person who would otherwise read the pull request.
+
+It answers `merge` or `wait`. Take the answer as it is. Do not change the fix to turn a `wait` into a `merge`, and do not ask again: a pull request that waits is the normal case, and its reasons are what the reviewer reads first.
+
 ### Write the notes
 
 Write to the `notesFile` of the action what a reviewer needs, in a few short paragraphs:
 
 - what failed, and which update caused it, with the evidence,
 - what you changed, and why that is the right adaptation,
-- what you ran to verify it, and what you could not verify.
+- what you ran to verify it, and what you could not verify,
+- when the approver was asked: its verdict and its reasons, as it gave them.
 
 ### End
 
@@ -144,6 +153,8 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" end <sessionDirectory> <id> --f
 ```
 
 Write the subject the way the repository writes its commit subjects. The script saves the fix as a second patch and removes the worktree.
+
+Add `--automerge` when, and only when, the approver answered `merge`. It asks for the pull request to merge on its own once its checks pass. The script refuses it where the configuration does not let the group merge on its own, and the script that publishes decides again, from the pull request of the group.
 
 When you could not fix the update:
 
@@ -162,11 +173,13 @@ When `publish` is `caller`, stop here: something else publishes the session, suc
 When `publish` is `skill`, publish the session. Running this skill opens pull requests and pushes to isolated ones without asking again.
 
 ```sh
-node "${CLAUDE_SKILL_DIR}/../../scripts/publish.ts" <sessionDirectory> --no-automerge
+node "${CLAUDE_SKILL_DIR}/../../scripts/publish.ts" <sessionDirectory>
 ```
+
+Add `--no-automerge` when the user wants every fix to wait for them.
 
 The script publishes to the default branch of the repository. When `baseRef` of the pull request is another branch, add `--base <baseRef>`.
 
 ## 6. Report
 
-Say what you found and what was done: the cause of the failure, the pull requests that were opened or changed, with their URLs, and what a person has to do next. An isolated pull request waits for a review. After `isolate`, also say that the group is rebuilt without the isolated dependencies the next time the `update` skill runs, and offer to run it when a user is there to answer.
+Say what you found and what was done: the cause of the failure, the pull requests that were opened or changed, with their URLs, and what a person has to do next. An isolated pull request waits for a review, unless the outcome says it merges on its own: then say that, and that it was the approver's judgment. After `isolate`, also say that the group is rebuilt without the isolated dependencies the next time the `update` skill runs, and offer to run it when a user is there to answer.

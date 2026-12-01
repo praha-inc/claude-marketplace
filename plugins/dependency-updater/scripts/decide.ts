@@ -86,11 +86,17 @@ const isolate = (directory: string, session: Session, pullRequest: SessionPullRe
   // The part of the name of the group's branch that the repository's branches share, such as `deps/`.
   const branchPrefix = marker.branch.includes('/') ? marker.branch.slice(0, marker.branch.indexOf('/') + 1) : '';
   const titlePrefix = semanticPrefix(marker.title);
+  // Two dependencies can share a name and a version, such as the `node` of a Dockerfile and
+  // the one a workflow sets up. Each needs a branch of its own, so those name their source too.
+  const branchOf = (update: Update, withSource: boolean): string => {
+    return `${branchPrefix}${slug(update.depName)}-${withSource ? `${slug(update.datasource)}-` : ''}${slug(displayTarget(update))}`;
+  };
+  const plain = [...byDependency.values()].map((updates) => branchOf(updates[0] as Update, false));
   const actions: Action[] = [];
   for (const [dependency, updates] of byDependency) {
     const first = updates[0] as Update;
     const target = displayTarget(first);
-    const branch = `${branchPrefix}${slug(first.depName)}-${slug(target)}`;
+    const branch = branchOf(first, 1 < plain.filter((name) => name === branchOf(first, false)).length);
     const id = `a${session.actions.length + actions.length + 1}`;
     const applied = pullRequest.appliedPatches.find((patch) => patch.dependency === dependency);
     // An action that was given up before may have had this id, and its patch is not this one's.

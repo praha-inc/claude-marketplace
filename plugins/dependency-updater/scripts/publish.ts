@@ -22,9 +22,13 @@
  *   other change to one is refused.
  * - A pull request only merges on its own when its commit changes lock files and, in the
  *   files its updates are declared in, versions and nothing else. Anything more waits for a
- *   person. `--no-automerge` turns merging on its own off for the whole session, which is
- *   for a session of the `fix` skill: the job that prepared it ran the tests.
- * - An isolated pull request, which carries changes to the code, never merges on its own.
+ *   person. `--no-automerge` turns merging on its own off for the whole session.
+ * - An isolated pull request carries changes to the code. It merges on its own only when
+ *   it is newly opened by a `fix` session that asks for it, for a dependency taken out of a
+ *   group that merges on its own, which is read from the pull request of the group on
+ *   GitHub and not from the session. Whether its changes are fit to merge unread is the
+ *   judgment of the session, which this script cannot check: the job that prepared it ran
+ *   the code of the dependency. `--no-automerge` is how a repository declines that.
  *
  * What stays with whoever reviews and with the checks: the content of a lock file is not
  * read, and files outside `.github/` that the checks run, such as the scripts of a
@@ -55,6 +59,7 @@ import {
   rewritesDeclaration,
   run,
   semanticPrefix,
+  updateKey,
   withMarker,
 } from './shared.ts';
 import { changesVersionsOnly } from './version-change.ts';
@@ -302,9 +307,12 @@ const renderBody = (marker: Marker, notes: string): string => {
     const name = update.sourceUrl === null ? update.depName : `[${update.depName}](${update.sourceUrl})`;
     return `| ${name} | ${describeChange(update)} | ${update.updateType} | \`${update.packageFile}\` |`;
   });
+  const merging = marker.automerge
+    ? 'It merges on its own once its checks pass, as the Renovate configuration lets its group: the change that makes it pass was judged fit for that when it was made.'
+    : 'It does not merge on its own.';
   const introduction = marker.kind === 'group'
     ? `This pull request updates ${marker.updates.length === 1 ? 'one dependency' : `${marker.updates.length} dependencies`}.`
-    : 'This update did not pass the checks together with the other updates of its group, so it was taken out of the group. It does not merge on its own, and it is not moved to newer versions.';
+    : `This update did not pass the checks together with the other updates of its group, so it was taken out of the group. ${merging} It is not moved to newer versions.`;
   const footer = marker.kind === 'group'
     ? 'The branch is rebuilt when the updates of the group change. A commit pushed to it by someone else stops that.'
     : 'While this pull request is open, the dependency stays out of its group. Closing it without merging keeps this version out for good. The branch is rebuilt when it conflicts with the base branch. A commit pushed to it by someone else stops that.';
@@ -423,6 +431,32 @@ const whyNotReplaceable = (branch: string, head: string): string | null => {
   return own ? null : 'The branch exists and was not pushed by this plugin.';
 };
 
+/**
+ * Why a newly isolated pull request does not merge on its own, or null when it may. The
+ * configuration decides, as it does for a group: the pull request the dependency is taken
+ * out of is read from GitHub, where this plugin wrote down whether its group merges on its
+ * own, and the updates have to be ones of that group.
+ */
+const whyIsolatedWaits = (context: Context, action: OpenAction): string | null => {
+  const source = context.session.pullRequest;
+  if (context.session.kind !== 'fix' || source === null || action.pullRequest !== null) {
+    return 'only a pull request that a fix newly opens for a dependency of a group can';
+  }
+  const group = fetchPullRequest(assertNumber(source.number));
+  const marker = decodeMarker(group.body);
+  if (group.state !== 'OPEN' || group.isCrossRepository || marker === null || marker.kind !== 'group' || marker.head !== group.headRefOid) {
+    return `#${group.number} is not an open group of this plugin as it was pushed`;
+  }
+  if (!marker.automerge) {
+    return `the Renovate configuration does not let the group of #${group.number} merge on its own`;
+  }
+  const known = new Set(marker.updates.map((update) => updateKey(update)));
+  if (!action.updates.every((update) => known.has(updateKey(update)))) {
+    return `its updates are not all updates of #${group.number}`;
+  }
+  return null;
+};
+
 const open = (context: Context, action: OpenAction): Outcome => {
   const { session, dryRun } = context;
   const branch = assertBranchName(action.branch, context);
@@ -467,11 +501,20 @@ const open = (context: Context, action: OpenAction): Outcome => {
   const head = buildCommits(session.baseSha, commits);
   assertWorkflowsKept(session.baseSha, head);
 
-  // Only a group of an `update` session may merge on its own, and only when its commit is nothing but its updates.
-  let automerge = context.automerge && session.kind === 'update' && action.kind === 'group' && action.automerge === true;
-  if (automerge && !onlyUpdates(session.baseSha, head, action.updates)) {
+  // A group of an `update` session may merge on its own when its commit is nothing but its
+  // updates. An isolated pull request may when the configuration lets its group, and the
+  // session that fixed it asks for it.
+  let automerge = context.automerge && action.automerge === true && (action.kind === 'isolated' || session.kind === 'update');
+  if (automerge && action.kind === 'group' && !onlyUpdates(session.baseSha, head, action.updates)) {
     automerge = false;
     warnings.push('The commit changes more than lock files and the versions in the files of its updates, so the pull request does not merge on its own.');
+  }
+  if (automerge && action.kind === 'isolated') {
+    const reason = commits.length === 1 ? 'it holds no fix' : whyIsolatedWaits(context, action);
+    if (reason !== null) {
+      automerge = false;
+      warnings.push(`The pull request was asked to merge on its own, but waits for a person: ${reason}.`);
+    }
   }
 
   if (dryRun) {
@@ -528,6 +571,18 @@ const open = (context: Context, action: OpenAction): Outcome => {
   };
 };
 
+/**
+ * The description of an isolated pull request that no longer merges on its own, at a new
+ * head. One that was opened to merge on its own says so, which stops being true when a
+ * further fix is pushed or it is handed to a person.
+ */
+const waitingBody = (pullRequest: PullRequest, marker: Marker, head: string): string => {
+  const next: Marker = { ...marker, head, automerge: false };
+  return marker.kind === 'isolated' && marker.automerge
+    ? withMarker(renderBody(next, notesOf(pullRequest.body)), next)
+    : withMarker(pullRequest.body, { ...marker, head });
+};
+
 const fix = (context: Context, action: FixAction): Outcome => {
   const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
   const marker = decodeMarker(pullRequest.body);
@@ -551,7 +606,7 @@ const fix = (context: Context, action: FixAction): Outcome => {
   disableAutomerge(pullRequest, warnings);
   git(['push', '--quiet', 'origin', `${head}:refs/heads/${pullRequest.headRefName}`]);
   recorded(pullRequest.headRefName, head, action.head, () => {
-    return gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], withMarker(pullRequest.body, { ...marker, head }));
+    return gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], waitingBody(pullRequest, marker, head));
   });
   comment(pullRequest.number, [readNotes(context, action.id) || `Pushed a fix: ${message}`, COMMENT_MARKERS.fix].join('\n\n'));
 
@@ -641,7 +696,8 @@ const rerun = (context: Context, action: RerunAction): Outcome => {
 
 const handOver = (context: Context, action: CommentAction): Outcome => {
   const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
-  if (pullRequest.state !== 'OPEN' || decodeMarker(pullRequest.body) === null) {
+  const marker = decodeMarker(pullRequest.body);
+  if (pullRequest.state !== 'OPEN' || marker === null) {
     return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request of this plugin.` };
   }
   const notes = readNotes(context, action.id);
@@ -654,6 +710,9 @@ const handOver = (context: Context, action: CommentAction): Outcome => {
 
   const warnings: string[] = [];
   disableAutomerge(pullRequest, warnings);
+  if (marker.kind === 'isolated' && marker.automerge) {
+    gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], waitingBody(pullRequest, marker, marker.head));
+  }
   comment(pullRequest.number, [notes, COMMENT_MARKERS.handOver(pullRequest.headRefOid)].join('\n\n'));
   return { action: action.id, type: action.type, result: 'done', detail: `Handed #${pullRequest.number} over with a comment.`, url: pullRequest.url, warnings };
 };

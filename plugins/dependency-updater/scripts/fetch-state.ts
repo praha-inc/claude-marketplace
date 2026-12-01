@@ -271,6 +271,8 @@ const main = async (): Promise<number> => {
         number: pullRequest.number,
         url: pullRequest.url,
         kind: marker.kind,
+        // Whether the Renovate configuration lets the group merge on its own, and so a dependency taken out of it.
+        automerge: marker.kind === 'group' && marker.automerge,
         branch: marker.branch,
         title: marker.title,
         head: pullRequest.headRefOid,

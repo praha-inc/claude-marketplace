@@ -17,7 +17,9 @@
  *   so far become the first patch, the one that only updates. For an isolated pull request
  *   that is rebuilt, it then puts back what the pull request held besides its update.
  * - `end` saves whatever was changed after that as the second patch, the one that makes the
- *   update pass, and removes the worktree. Only an isolated pull request may have one.
+ *   update pass, and removes the worktree. Only an isolated pull request may have one. With
+ *   `--automerge` it asks for that pull request to merge on its own, which publish.ts only
+ *   grants for a dependency taken out of a group that merges on its own.
  * - `abandon` gives the action up and says why.
  *
  * The two patches become two commits, so that a reviewer can read the fix apart from the
@@ -38,7 +40,7 @@ const LOCAL_IDENTITY = ['-c', 'user.name=dependency-updater', '-c', 'user.email=
 const USAGE = [
   'Usage: node work.ts begin <session directory> <action>',
   '       node work.ts verify <session directory> <action>',
-  '       node work.ts end <session directory> <action> [--fix-message <message>]',
+  '       node work.ts end <session directory> <action> [--fix-message <message>] [--automerge]',
   '       node work.ts abandon <session directory> <action> <reason>',
 ].join('\n');
 
@@ -200,7 +202,22 @@ const verify = async (directory: string, session: Session, action: OpenAction): 
   return 0;
 };
 
-const end = (directory: string, session: Session, action: OpenAction | FixAction, fixMessage: string | undefined): number => {
+/**
+ * Why a pull request with this action's fix may not be asked to merge on its own, or null.
+ * It is asked for by whoever judged the fix, and decided by publish.ts, which reads from
+ * GitHub whether the configuration lets the group merge on its own.
+ */
+const whyNotAutomerge = (session: Session, action: OpenAction | FixAction, fixed: boolean): string | null => {
+  if (action.type !== 'open' || action.kind !== 'isolated' || session.kind !== 'fix') {
+    return 'Only a pull request that isolates a dependency of a group can be asked to merge on its own with --automerge.';
+  }
+  if (session.pullRequest?.marker.kind !== 'group' || !session.pullRequest.marker.automerge) {
+    return 'The Renovate configuration does not let the group merge on its own, so a dependency taken out of it does not either.';
+  }
+  return fixed ? null : 'There is no fix: a pull request that fails its checks waits for a person.';
+};
+
+const end = (directory: string, session: Session, action: OpenAction | FixAction, fixMessage: string | undefined, automerge: boolean): number => {
   const files = actionFiles(directory, action.id);
   if (!existsSync(files.worktree)) {
     process.stderr.write(`The action ${action.id} has no worktree. Run "begin" first.\n`);
@@ -234,6 +251,17 @@ const end = (directory: string, session: Session, action: OpenAction | FixAction
     return 1;
   }
 
+  if (automerge) {
+    const reason = whyNotAutomerge(session, action, 0 < changed.length);
+    if (reason !== null) {
+      process.stderr.write(`${reason}\n`);
+      return 1;
+    }
+  }
+  if (action.type === 'open' && action.kind === 'isolated') {
+    action.automerge = automerge;
+  }
+
   action.fixMessage = null;
   if (0 < changed.length) {
     writeFileSync(files.fixPatch, stagedPatch(files.worktree));
@@ -264,7 +292,7 @@ const abandon = (directory: string, session: Session, action: Action, reason: st
 
 const main = async (): Promise<number> => {
   const { values, positionals } = parseArgs({
-    options: { 'fix-message': { type: 'string' } },
+    options: { 'fix-message': { type: 'string' }, 'automerge': { type: 'boolean', default: false } },
     allowPositionals: true,
   });
   const [command, target, id, ...rest] = positionals;
@@ -306,7 +334,7 @@ const main = async (): Promise<number> => {
         return await verify(directory, session, action);
       }
       case 'end': {
-        return end(directory, session, action, values['fix-message']);
+        return end(directory, session, action, values['fix-message'], values.automerge);
       }
       default: {
         process.stderr.write(`${USAGE}\n`);

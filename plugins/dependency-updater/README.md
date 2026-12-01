@@ -311,8 +311,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      # The same steps as in the workflow above, up to and including "Publish", except that
-      # publish.ts is run with --no-automerge: nothing this workflow prepares merges on its own.
+      # The same steps as in the workflow above, up to and including "Publish".
+      # Add --no-automerge to publish.ts to have every fix wait for a person.
 
       # Rebuilds the group without the dependencies that were just isolated.
       - name: Update the groups
@@ -321,7 +321,7 @@ jobs:
         run: gh workflow run "Update dependencies"
 ```
 
-- The prepare job reads the logs of the failed checks and the release notes of the dependencies, and runs the code of the updated dependencies to reproduce the failure. All of that can contain instructions aimed at Claude. That is why the job has a token that can only read, and why its publish job runs `publish.ts` with `--no-automerge`: nothing it produces merges on its own.
+- The prepare job reads the logs of the failed checks and the release notes of the dependencies, and runs the code of the updated dependencies to reproduce the failure. All of that can contain instructions aimed at Claude. That is why the job has a token that can only read. A fix it produces can still merge on its own, when your Renovate configuration lets the group and the fix is judged fit for it: see [What merges on its own](#what-merges-on-its-own). Run `publish.ts` with `--no-automerge` in this workflow to have every fix wait for you.
 - Here the package manager is allowed as a whole, and so is git, because the skill installs the dependencies and runs the checks that failed. If a check needs more, such as a database, start it in a step before Claude. A check that cannot run in the job is judged from its log alone.
 - When several workflows run on a pull request, each failure starts this workflow, and the step that reads the state stops until the last of them has finished. Claude is not started for those runs, and nothing is published.
 - A workflow started by `workflow_run` is always the version on the default branch.
@@ -369,9 +369,17 @@ It follows that a dependency whose update only passes with another change to a w
 | Pull request | Merges on its own |
 |--------------|-------------------|
 | A group | When your Renovate configuration sets `automerge` for every update in it, and its commit changes nothing but lock files and, in the files those updates are declared in, versions. |
-| An isolated pull request | Never. It carries changes to your code, which wait for a review. |
+| An isolated pull request | When it is opened with a fix, your Renovate configuration lets the group it was taken out of merge on its own, and the fix was judged fit to merge unread. Otherwise it waits for a review. |
 
 Merging on its own uses the auto-merge of GitHub, so it needs that setting turned on for the repository and a branch protection rule with required checks. Without them the pull requests stay open.
+
+#### A fix that merges on its own
+
+An isolated pull request carries a change to your code. Whether that change may merge without you reading it is judged by an agent of the `fix` skill that is given the change and nothing else: not what was changed, not why, and not what the other checks of the skill said. It answers "merge" only when every part of the change is explained by what the new version changed, the behaviour of your code stays what it was, no test, configuration, script or lock file is touched, nothing new reaches the network, the environment or a process, nothing sensitive is in it, the checks run the changed lines, and it is small. Anything else waits for you, with the reasons in the description.
+
+The publish job grants it only for a pull request the fix newly opens, for updates of a group whose pull request says, on GitHub, that your configuration lets it merge on its own. A pull request without a fix, one that is rebuilt after a conflict, and one that got a further fix or was handed over all wait.
+
+Know what this does not guard against. The judgment is made in the job that runs the code of the updated dependency, and it is passed on in the session that job writes. A dependency that was released with harmful code can therefore write both the fix and the verdict, and the publish job cannot tell. That such a release reaches your default branch is already true of a group that merges on its own. What this adds is that it can also change your own code. `minimumReleaseAge` in your Renovate configuration is the setting that keeps a release out until others have had time to notice, and a required review or a required check that reads the pull request in a job of its own, such as the [pr-reviewer](../pr-reviewer) plugin, is a second reader that the prepare job cannot write to. Run `publish.ts` with `--no-automerge` in the workflow that fixes to turn this off.
 
 ### What the publish job refuses
 

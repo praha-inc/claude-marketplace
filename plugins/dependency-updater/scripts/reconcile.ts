@@ -217,6 +217,18 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
   for (const pullRequest of openIsolated) {
     const marker = pullRequest.marker as Marker;
     if (pullRequest.mergeable !== 'CONFLICTING') {
+      // One that merges on its own waits for nobody, so nobody would bring it up to date.
+      if (pullRequest.mergeStateStatus === 'BEHIND' && marker.automerge && pullRequest.headRefOid === marker.head) {
+        result.actions.push({
+          id: nextId(),
+          type: 'rebase',
+          status: 'prepared',
+          note: 'The base branch requires branches to be up to date before merging.',
+          pullRequest: pullRequest.number,
+          branch: pullRequest.headRefName,
+          head: pullRequest.headRefOid,
+        });
+      }
       continue;
     }
     if (pullRequest.headRefOid !== marker.head) {

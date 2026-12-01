@@ -154,6 +154,12 @@ export type Session = {
   repository: string;
   baseRef: string;
   baseSha: string;
+  /**
+   * The version of Renovate the session began with. The latest one is run unless one is
+   * named, and a release in the middle of a session must not change what an update is
+   * checked against.
+   */
+  renovateVersion: string;
   /** The keys of every update Renovate found on the base branch, which work.ts compares with. */
   baseline: string[];
   /** The pull request a `fix` session is about. */

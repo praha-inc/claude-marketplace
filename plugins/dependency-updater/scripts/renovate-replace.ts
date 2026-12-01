@@ -11,8 +11,7 @@
  * cannot place leaves the file as it was, and is named in the result file.
  *
  * The functions used here are not an interface Renovate promises to keep, like the messages
- * detect.ts reads. The version is pinned for both, and this script fails when the functions
- * are not where it expects them.
+ * detect.ts reads. This script fails when the functions are not where it expects them.
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';

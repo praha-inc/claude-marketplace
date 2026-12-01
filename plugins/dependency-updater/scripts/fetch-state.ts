@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { detect } from './detect.ts';
+import { detect, renovateVersion } from './detect.ts';
 import { replacementPatch } from './replace.ts';
 import {
   COMMENT_MARKERS,
@@ -152,7 +152,7 @@ const applyByDependency = async (
     git(['worktree', 'add', '--detach', worktree, baseSha]);
     const detection = await detect(worktree);
     for (const [index, [dependency, updates]] of concerned.entries()) {
-      const { patch, failed } = replacementPatch(worktree, detection.replacements, updates);
+      const { patch, failed } = replacementPatch(worktree, detection.renovateVersion, detection.replacements, updates);
       if (patch !== null) {
         const file = `isolate-${index + 1}.applied.patch`;
         writeFileSync(path.join(directory, file), patch);
@@ -246,6 +246,7 @@ const main = async (): Promise<number> => {
       repository: repository.name,
       baseRef: pullRequest.baseRefName,
       baseSha,
+      renovateVersion: renovateVersion(),
       baseline: [],
       pullRequest: {
         number: pullRequest.number,

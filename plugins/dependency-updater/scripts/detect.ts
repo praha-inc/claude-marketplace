@@ -10,9 +10,10 @@
  * are needed are raised to info level with `logLevelRemap` (renovate-global.json), and the
  * log is read line by line as it is written.
  *
- * Those messages are not an interface Renovate promises to keep. So the version of Renovate
- * is pinned, and a run whose report lists updates while the log names no branch is treated
- * as a failure rather than as "nothing to update".
+ * Those messages are not an interface Renovate promises to keep, and the latest version of
+ * Renovate is run unless one is named. So a run whose report lists updates while the log
+ * names no branch is treated as a failure rather than as "nothing to update", and a session
+ * keeps to the version it began with.
  */
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -24,11 +25,44 @@ import { isAppliedByScript, isRecord, run, updateKey } from './shared.ts';
 
 import type { Update } from './shared.ts';
 
+/** A version as it is published, and not a tag or a range that stands for one. */
+const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+export const isExactVersion = (value: unknown): value is string => {
+  return typeof value === 'string' && EXACT_VERSION.test(value);
+};
+
+let resolvedVersion: string | undefined;
+
 /**
- * The version of Renovate whose log this script was written against. Another one can be
- * tried with the environment variable, at the risk the note at the top describes.
+ * The version of Renovate this process runs: the one the environment variable names, and
+ * the latest one otherwise. A tag or a range is looked up once and stands for one version
+ * from then on, so that everything a process does is done with the same Renovate.
  */
-export const RENOVATE_VERSION = process.env['DEPENDENCY_UPDATER_RENOVATE_VERSION'] ?? '45.5.0';
+export const renovateVersion = (): string => {
+  if (resolvedVersion !== undefined) {
+    return resolvedVersion;
+  }
+  const wanted = (process.env['DEPENDENCY_UPDATER_RENOVATE_VERSION'] ?? '').trim() || 'latest';
+  if (EXACT_VERSION.test(wanted)) {
+    resolvedVersion = wanted;
+    return resolvedVersion;
+  }
+  const result = run('npm', ['view', `renovate@${wanted}`, 'version', '--json']);
+  let found: unknown;
+  try {
+    found = JSON.parse(result.stdout);
+  } catch {
+    found = undefined;
+  }
+  // A range matches several versions, which npm lists from the oldest to the newest.
+  const version: unknown = Array.isArray(found) ? found.at(-1) : found;
+  if (result.status !== 0 || !isExactVersion(version)) {
+    throw new Error(`The version of Renovate that "${wanted}" stands for could not be looked up with npm:\n${result.stderr.trim() || result.stdout.trim()}`);
+  }
+  resolvedVersion = version;
+  return resolvedVersion;
+};
 
 const GLOBAL_CONFIG = path.join(import.meta.dirname, 'renovate-global.json');
 
@@ -166,10 +200,10 @@ const readLine = (line: string, log: Log): void => {
  * Runs Renovate in the directory and collects what it logged. The output is read as it
  * comes and only the parts that are needed are kept.
  */
-const runRenovate = async (directory: string, reportFile: string): Promise<Log> => {
+const runRenovate = async (directory: string, reportFile: string, version: string): Promise<Log> => {
   const args = [
     '--yes',
-    `renovate@${RENOVATE_VERSION}`,
+    `renovate@${version}`,
     '--platform=local',
     '--dry-run=lookup',
     '--report-type=file',
@@ -223,15 +257,15 @@ const runRenovate = async (directory: string, reportFile: string): Promise<Log> 
     throw new TypeError(`Renovate could not be started with npx: ${status.message}`, { cause: status });
   }
   if (status !== 0) {
-    throw new Error(`Renovate ${RENOVATE_VERSION} failed with status ${status}:\n${errorOutput.trim()}`);
+    throw new Error(`Renovate ${version} failed with status ${status}:\n${errorOutput.trim()}`);
   }
   // Renovate also exits with 0 when it gave the repository up, on a registry that does not
   // answer for one. Its branches are then missing, which must not be read as "all merged".
   if (log.finished === null || log.finished.exitCode !== 0) {
     throw new Error(
       log.finished === null
-        ? `Renovate ${RENOVATE_VERSION} ended without saying that it finished the repository.`
-        : `Renovate ${RENOVATE_VERSION} gave the repository up: ${log.finished.result}.${log.problems.length === 0 ? '' : `\n${log.problems.join('\n')}`}`,
+        ? `Renovate ${version} ended without saying that it finished the repository.`
+        : `Renovate ${version} gave the repository up: ${log.finished.result}.${log.problems.length === 0 ? '' : `\n${log.problems.join('\n')}`}`,
     );
   }
   return log;
@@ -334,9 +368,9 @@ const labelsOf = (upgrades: Record<string, unknown>[]): string[] => {
   return [...labels];
 };
 
-const toDetection = (log: Log, report: Report): Detection => {
+const toDetection = (log: Log, report: Report, version: string): Detection => {
   const detection: Detection = {
-    renovateVersion: RENOVATE_VERSION,
+    renovateVersion: version,
     branches: [],
     replacements: [],
     ignored: [],
@@ -386,7 +420,7 @@ const toDetection = (log: Log, report: Report): Detection => {
 
   if (0 < report.updates && log.branches.size === 0) {
     throw new Error(
-      `Renovate ${RENOVATE_VERSION} reports ${report.updates} updates, but its log names no branch for them. `
+      `Renovate ${version} reports ${report.updates} updates, but its log names no branch for them. `
       + 'The messages this script reads have probably changed in this version of Renovate.',
     );
   }
@@ -398,12 +432,12 @@ export const detectedKeys = (detection: Detection): string[] => {
   return detection.branches.flatMap((branch) => branch.updates.map((update) => updateKey(update)));
 };
 
-export const detect = async (directory: string): Promise<Detection> => {
+export const detect = async (directory: string, version: string = renovateVersion()): Promise<Detection> => {
   const temporary = mkdtempSync(path.join(tmpdir(), 'dependency-updater-renovate-'));
   try {
     const reportFile = path.join(temporary, 'report.json');
-    const log = await runRenovate(directory, reportFile);
-    return toDetection(log, readReport(reportFile));
+    const log = await runRenovate(directory, reportFile, version);
+    return toDetection(log, readReport(reportFile), version);
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }

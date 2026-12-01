@@ -177,7 +177,7 @@ const main = async (): Promise<number> => {
         if (action.kind === 'isolated') {
           carryFix(directory, action, baseSha);
         }
-        const { patch, failed } = replacementPatch(worktree, detection.replacements, action.updates);
+        const { patch, failed } = replacementPatch(worktree, detection.renovateVersion, detection.replacements, action.updates);
         if (patch !== null) {
           writeFileSync(files.applied, patch);
         }
@@ -195,6 +195,7 @@ const main = async (): Promise<number> => {
       repository: repository.name,
       baseRef,
       baseSha,
+      renovateVersion: detection.renovateVersion,
       baseline: detectedKeys(detection),
       pullRequest: null,
       actions: reconciliation.actions,

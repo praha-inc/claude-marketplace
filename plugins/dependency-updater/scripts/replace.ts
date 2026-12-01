@@ -12,7 +12,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { RENOVATE_VERSION } from './detect.ts';
 import { git, gitRaw, isAppliedByScript, run, updateKey } from './shared.ts';
 
 import type { Replacement } from './detect.ts';
@@ -66,9 +65,10 @@ const upgradesFor = (replacements: Replacement[], update: Update): Record<string
 
 /**
  * Applies the updates to the files under `.github/` of a worktree that is at the base
- * branch, returns the difference, and leaves the worktree as it was.
+ * branch, returns the difference, and leaves the worktree as it was. The version of
+ * Renovate is the one that reported the replacements.
  */
-export const replacementPatch = (worktree: string, replacements: Replacement[], updates: Update[]): ReplacementPatch => {
+export const replacementPatch = (worktree: string, version: string, replacements: Replacement[], updates: Update[]): ReplacementPatch => {
   const failed: string[] = [];
   const upgrades: Record<string, unknown>[] = [];
   for (const update of updates.filter((candidate) => isAppliedByScript(candidate))) {
@@ -90,11 +90,11 @@ export const replacementPatch = (worktree: string, replacements: Replacement[], 
 
     const result = run(
       'npx',
-      ['--yes', '--package', `renovate@${RENOVATE_VERSION}`, 'node', SCRIPT, worktree, upgradesFile, resultFile, RENOVATE_VERSION],
+      ['--yes', '--package', `renovate@${version}`, 'node', SCRIPT, worktree, upgradesFile, resultFile, version],
       { cwd: worktree, env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !TOKENS.has(name))) },
     );
     if (result.status !== 0) {
-      throw new Error(`The updates of the files under .github/ could not be applied with Renovate ${RENOVATE_VERSION}:\n${result.stderr.trim()}`);
+      throw new Error(`The updates of the files under .github/ could not be applied with Renovate ${version}:\n${result.stderr.trim()}`);
     }
     const outcome = JSON.parse(readFileSync(resultFile, 'utf8')) as { failed: string[] };
     failed.push(...outcome.failed);

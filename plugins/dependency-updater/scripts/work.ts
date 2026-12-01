@@ -27,7 +27,7 @@ import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { detect, detectedKeys } from './detect.ts';
+import { detect, detectedKeys, isExactVersion } from './detect.ts';
 import { actionFiles, errorMessage, findAction, git, gitRaw, readSession, rewritesDeclaration, run, updateKey, writeSession } from './shared.ts';
 
 import type { Action, FixAction, OpenAction, Session } from './shared.ts';
@@ -144,7 +144,9 @@ const verify = async (directory: string, session: Session, action: OpenAction): 
     }
   }
 
-  const keys = new Set(detectedKeys(await detect(files.worktree)));
+  // With the Renovate the session began with, when the session names one that can be run as it is.
+  const version = isExactVersion(session.renovateVersion) ? session.renovateVersion : undefined;
+  const keys = new Set(detectedKeys(await detect(files.worktree, version)));
   for (const update of action.updates) {
     if (keys.has(updateKey(update))) {
       problems.push(

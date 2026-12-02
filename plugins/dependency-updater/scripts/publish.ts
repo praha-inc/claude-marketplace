@@ -26,10 +26,16 @@
  *   request is still the one its marker names. A push by someone else is never overwritten.
  * - The base branch is the default branch of the repository, or the one `--base` names. It
  *   is never the branch of an action.
- * - A file under `.github/` is only changed in the versions it names, and an action is only
- *   moved to a commit that a tag or a branch of its repository points to. A workflow that
- *   is pushed runs with the secrets of the repository before anyone has read it, so any
- *   other change to one is refused.
+ * - A file under `.github/` is only changed in the versions its updates move, and an action
+ *   is only moved to a commit that a tag or a branch of its repository points to. A workflow
+ *   that is pushed runs with the secrets of the repository before anyone has read it, so
+ *   any other change to one is refused. The updates of a `fix` session are the ones of the
+ *   pull request it is about, as GitHub has them. Those of an `update` session are its own
+ *   word, and stand in the description of the pull request for whoever reads it.
+ * - What a `fix` session opens is for updates of the pull request it is about, on a branch
+ *   named like that one's, with labels it has.
+ * - The branches are built on the commit the session began on, which is refused when the
+ *   files under `.github/` of the base branch have changed since.
  * - A pull request only merges on its own when its commit changes lock files and, in the
  *   files its updates are declared in, versions and nothing else. Anything more waits for a
  *   person. `--no-automerge` turns merging on its own off for the whole session.
@@ -66,6 +72,7 @@ import {
   gitRaw,
   isOpenedBy,
   isUpdate,
+  namedPullRequests,
   PUBLISHED_LINE_PREFIX,
   readSession,
   rewritesDeclaration,
@@ -75,9 +82,10 @@ import {
   updateKey,
   withMarker,
 } from './shared.ts';
-import { changesVersionsOnly } from './version-change.ts';
+import { changesVersionsOnly, versionsIn } from './version-change.ts';
 
 import type { Action, Author, CloseAction, CommentAction, FixAction, Marker, OpenAction, RebaseAction, RerunAction, Session, Update } from './shared.ts';
+import type { Expected } from './version-change.ts';
 
 /** The names of the lock files a commit that only updates dependencies may change. */
 const LOCK_FILES = new Set([
@@ -143,6 +151,8 @@ type Context = {
   defaultBranch: string;
   /** The pull request a `fix` session is about, as whoever started this script named it, or null for an `update` session. */
   fixOf: number | null;
+  /** What that pull request holds, as its description on GitHub says, or null for an `update` session. */
+  fixMarker: Marker | null;
   /** Whether a pull request of this session may merge on its own at all. */
   automerge: boolean;
   /** The account the token acts as, which opens the pull requests of this plugin. */
@@ -164,23 +174,9 @@ const fetchPullRequest = (number: number): PullRequest => {
   return ghJson<PullRequest>(['pr', 'view', String(number), '--json', PULL_REQUEST_FIELDS]);
 };
 
-/**
- * The pull request `--pull-request` names: by its number or URL, or by its branch. A branch
- * is looked up among the open pull requests into the base branch, of which there is one at
- * most: anyone who may open a pull request can open another from the same branch into
- * another one, and write into it what they like.
- */
+/** The one pull request `--pull-request` names. */
 const findNamedPullRequest = (value: string, base: string): { number: number; url: string } => {
-  type Found = { number: number; url: string; baseRefName: string; isCrossRepository: boolean };
-  const fields = 'number,url,baseRefName,isCrossRepository';
-  // It is passed to gh, which would read a value that starts with a dash as an option.
-  if (value === '' || value.startsWith('-')) {
-    throw new Error(`"${value}" does not name a pull request.`);
-  }
-  const candidates = /^\d+$/.test(value) || /^https?:\/\//.test(value)
-    ? [ghJson<Found>(['pr', 'view', value, '--json', fields])]
-    : ghJson<Found[]>(['pr', 'list', '--head', value, '--base', base, '--state', 'open', '--limit', '30', '--json', fields]);
-  const own = candidates.filter((candidate) => !candidate.isCrossRepository && candidate.baseRefName === base);
+  const own = namedPullRequests(value, base);
   const [found] = own;
   if (found === undefined || 1 < own.length) {
     throw new Error(`"${value}" does not name one pull request of this repository into ${base}.`);
@@ -259,18 +255,22 @@ const onlyVersionsChanged = (start: string, head: string, file: string): boolean
 };
 
 /** An action or a reusable workflow that is used at a commit: `owner/repository[/path]@<commit>`. */
-const USES_COMMIT = /uses:\s*["']?([\w.-]+\/[\w.-]+)(?:\/[^@\s"']*)?@([0-9a-f]{40})\b/;
+const USES_COMMIT = /^\s*(?:-\s*)?["']?uses["']?\s*:\s*["']?([\w.-]+\/[\w.-]+)(?:\/[^@\s"']*)?@([0-9a-f]{40})(?![0-9a-f])/i;
+
+/** The id of a commit, wherever it stands on a line. */
+const COMMIT = /(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])/gi;
 
 /**
- * The commits the refs of a repository on github.com point to, tags and branches alike.
- * GitHub also serves a commit that only exists in a fork under the name of the repository
- * it was forked from, so that a commit resolves there says nothing about whose it is. That
- * a ref of the repository points to it does.
+ * The commits the branches and tags of a repository on github.com point to. GitHub also
+ * serves a commit that only exists in a fork under the name of the repository it was forked
+ * from, so that a commit resolves there says nothing about whose it is. That a branch or a
+ * tag of the repository points to it does. Its other refs do not: the head of a pull
+ * request is one, and anyone can open a pull request.
  */
 const refCommits = (repository: string, cache: Map<string, Set<string>>): Set<string> => {
   let commits = cache.get(repository);
   if (commits === undefined) {
-    const listed = git(['ls-remote', `https://github.com/${repository}`]);
+    const listed = git(['ls-remote', '--heads', '--tags', `https://github.com/${repository}`]);
     commits = new Set(listed.split('\n').map((line) => line.split('\t')[0] ?? ''));
     cache.set(repository, commits);
   }
@@ -278,32 +278,61 @@ const refCommits = (repository: string, cache: Map<string, Set<string>>): Set<st
 };
 
 /**
- * Refuses a line that uses an action at a commit no tag or branch of its repository points
- * to: the version of an action is a commit, and not every commit is a release.
+ * Refuses a line that names a commit no tag or branch of an action's repository points to:
+ * the version of an action is a commit, and not every commit is a release. A commit that is
+ * named anywhere else than as the version of an action is refused too, because there is no
+ * telling whose it is.
  */
 const assertReleasedCommits = (file: string, patch: string, cache: Map<string, Set<string>>): void => {
+  let inHunk = false;
   for (const line of patch.split('\n')) {
-    const [, repository, commit] = line.startsWith('+') ? (USES_COMMIT.exec(line) ?? []) : [];
-    if (repository !== undefined && commit !== undefined && !refCommits(repository, cache).has(commit)) {
+    if (line.startsWith('@@')) {
+      inHunk = true;
+    }
+    if (!inHunk || !line.startsWith('+')) {
+      continue;
+    }
+    const content = line.slice(1);
+    const named = [...content.matchAll(COMMIT)];
+    if (named.length === 0) {
+      continue;
+    }
+    const [, repository, commit] = USES_COMMIT.exec(content) ?? [];
+    if (repository === undefined || commit === undefined || 1 < named.length) {
+      throw new Error(`${file} would name a commit where it cannot be told whose it is: elsewhere than as the version of an action, or more than one on a line.`);
+    }
+    if (!refCommits(repository, cache).has(commit.toLowerCase())) {
       throw new Error(`${file} would use ${repository} at ${commit}, which no tag or branch of that repository points to.`);
     }
   }
 };
 
+/** What the updates of a file are expected to change in it: the versions each moves from, and to. */
+const expectedOf = (updates: Update[], file: string): Expected => {
+  return updates.filter((update) => update.packageFile === file).map((update) => ({
+    from: new Set([update.currentValue, update.currentDigest].flatMap((value) => versionsIn(value ?? ''))),
+    to: new Set([update.newValue, update.newVersion, update.newDigest].flatMap((value) => versionsIn(value ?? ''))),
+  }));
+};
+
 /**
- * Refuses commits that change a file under `.github/` in more than its versions. GitHub
- * runs the workflows of a branch as soon as it is pushed, with the secrets of the
- * repository, so what a session wrote there must not get that far unread.
+ * Refuses commits that change a file under `.github/` in more than the versions its updates
+ * move. GitHub runs the workflows of a branch as soon as it is pushed, with the secrets of
+ * the repository, so what a session wrote there must not get that far unread. That a line
+ * only differs in something that looks like a version is not enough: an address or a
+ * condition can be written that way. The version has to be one of an update of that file.
  */
-const assertWorkflowsKept = (start: string, head: string): void => {
+const assertWorkflowsKept = (start: string, head: string, updates: Update[]): void => {
   const cache = new Map<string, Set<string>>();
   for (const file of changedFiles(start, head)) {
     if (!file.startsWith('.github/')) {
       continue;
     }
+    // Not a link or a submodule: what such an entry holds is a path or a commit, not lines.
+    const mode = git(['--literal-pathspecs', 'ls-tree', head, '--', file]).split(/\s/)[0] ?? '';
     const patch = patchOf(start, head, file);
-    if (!changesVersionsOnly(patch)) {
-      throw new Error(`The commit changes ${file} in more than the version of a dependency. A change like that to a file under .github/ is for a person to make.`);
+    if (!mode.startsWith('100') || !changesVersionsOnly(patch, expectedOf(updates, file))) {
+      throw new Error(`The commit changes ${file} in more than the versions its updates name. A change like that to a file under .github/ is for a person to make.`);
     }
     assertReleasedCommits(file, patch, cache);
   }
@@ -522,9 +551,24 @@ const open = (context: Context, action: OpenAction): Outcome => {
   if (action.kind !== 'group' && action.kind !== 'isolated') {
     throw new Error('The action has no valid kind.');
   }
-  const labels = Array.isArray(action.labels) ? action.labels.filter((label) => typeof label === 'string') : [];
+  let labels = Array.isArray(action.labels) ? action.labels.filter((label) => typeof label === 'string') : [];
+  let { updates } = action;
   const files = actionFiles(context.directory, action.id);
   const warnings: string[] = [];
+
+  // A session that fixes is prepared next to the code of a dependency. What it opens is held
+  // to the pull request it is about, as GitHub has it: its updates, its labels, and the
+  // part of its branch name that the branches of the repository share.
+  if (context.fixMarker !== null) {
+    const about = context.fixMarker;
+    const known = new Map(about.updates.map((update) => [updateKey(update), update]));
+    updates = action.updates.flatMap((update) => known.get(updateKey(update)) ?? []);
+    const prefix = about.branch.slice(0, about.branch.indexOf('/') + 1);
+    if (updates.length !== action.updates.length || !branch.startsWith(prefix)) {
+      throw new Error(`The action is not one for updates of #${String(context.fixOf)}, on a branch named like its own.`);
+    }
+    labels = labels.filter((label) => about.labels.includes(label));
+  }
 
   // What the branch holds now, and whether it may be replaced.
   const current = remoteHead(branch);
@@ -554,13 +598,13 @@ const open = (context: Context, action: OpenAction): Outcome => {
     commits.push({ patch: files.fixPatch, message: assertText(action.fixMessage, 'message for its fix').replace(/^(?![a-z]+(?:\([^)]*\))?!?: )/, prefix) });
   }
   const head = buildCommits(session.baseSha, commits);
-  assertWorkflowsKept(session.baseSha, head);
+  assertWorkflowsKept(session.baseSha, head, updates);
 
   // A group of an `update` session may merge on its own when its commit is nothing but its
   // updates. An isolated pull request may when the configuration lets its group, and the
   // session that fixed it asks for it.
   let automerge = context.automerge && action.automerge === true && (action.kind === 'isolated' || session.kind === 'update');
-  if (automerge && action.kind === 'group' && !onlyUpdates(session.baseSha, head, action.updates)) {
+  if (automerge && action.kind === 'group' && !onlyUpdates(session.baseSha, head, updates)) {
     automerge = false;
     warnings.push('The commit changes more than lock files and the versions in the files of its updates, so the pull request does not merge on its own.');
   }
@@ -569,7 +613,7 @@ const open = (context: Context, action: OpenAction): Outcome => {
     try {
       reason = commits.length === 1 ? 'it holds no fix' : whyIsolatedWaits(context, action);
       // The commit of the update is held to what a group is held to. Only the fix rests on the session.
-      if (reason === null && !onlyUpdates(session.baseSha, `${head}~1`, action.updates)) {
+      if (reason === null && !onlyUpdates(session.baseSha, `${head}~1`, updates)) {
         reason = 'its first commit changes more than lock files and the versions in the files of its updates';
       }
     } catch (error) {
@@ -596,7 +640,7 @@ const open = (context: Context, action: OpenAction): Outcome => {
   const lease = current === null ? [] : [`--force-with-lease=refs/heads/${branch}:${current}`];
   git(['push', '--quiet', ...lease, 'origin', `${head}:refs/heads/${branch}`]);
 
-  const marker: Marker = { version: 1, kind: action.kind, branch, title, labels, automerge, updates: action.updates, head };
+  const marker: Marker = { version: 1, kind: action.kind, branch, title, labels, automerge, updates: updates, head };
   const notes = readNotes(context, action.id) || (existing === null ? '' : notesOf(existing.body));
   const body = withMarker(renderBody(marker, notes), marker);
   let pullRequest: PullRequest;
@@ -630,7 +674,7 @@ const open = (context: Context, action: OpenAction): Outcome => {
     action: action.id,
     type: action.type,
     result: 'done',
-    detail: `${existing === null ? 'Created' : 'Rebuilt'} #${pullRequest.number} "${title}" with ${action.updates.length} update(s)${merging ? ', merging on its own' : ''}.`,
+    detail: `${existing === null ? 'Created' : 'Rebuilt'} #${pullRequest.number} "${title}" with ${updates.length} update(s)${merging ? ', merging on its own' : ''}.`,
     url: pullRequest.url,
     warnings,
   };
@@ -662,7 +706,8 @@ const fix = (context: Context, action: FixAction): Outcome => {
 
   const message = assertText(action.fixMessage, 'message for its fix').replace(/^(?![a-z]+(?:\([^)]*\))?!?: )/, semanticPrefix(marker.title));
   const head = buildCommits(action.head, [{ patch: files.fixPatch, message }]);
-  assertWorkflowsKept(action.head, head);
+  // A further commit changes nothing there that the update did not: the versions are the same ones.
+  assertWorkflowsKept(action.head, head, marker.updates);
   if (context.dryRun) {
     return { action: action.id, type: action.type, result: 'done', detail: `Would push the fix ${head} to #${pullRequest.number}.` };
   }
@@ -910,6 +955,7 @@ const main = (): number => {
     // pull request, which whoever starts this script names.
     const named = values['pull-request'];
     let fixOf: number | null = null;
+    let fixMarker: Marker | null = null;
     if (named === undefined) {
       if (session.kind !== 'update' || (session.pullRequest ?? null) !== null) {
         process.stderr.write('The session is not one of the `update` skill. Name the pull request a `fix` session is about with --pull-request.\n');
@@ -926,7 +972,8 @@ const main = (): number => {
         return 1;
       }
       const about = fetchPullRequest(found.number);
-      if (about.isCrossRepository || !isOpenedBy(about, publisher) || decodeMarker(about.body) === null) {
+      fixMarker = decodeMarker(about.body);
+      if (about.isCrossRepository || !isOpenedBy(about, publisher) || fixMarker === null) {
         process.stderr.write(`${found.url} is not a pull request that ${publisher} opened with this plugin, so there is nothing of this plugin to fix in it.\n`);
         return 1;
       }
@@ -941,6 +988,7 @@ const main = (): number => {
       defaultBranch: repository.defaultBranch,
       automerge: !values['no-automerge'],
       fixOf,
+      fixMarker,
       publisher,
     };
     if (run('git', ['cat-file', '-e', `${session.baseSha}^{commit}`]).status !== 0) {
@@ -949,6 +997,12 @@ const main = (): number => {
     }
     if (run('git', ['merge-base', '--is-ancestor', session.baseSha, context.baseHead]).status !== 0) {
       process.stderr.write(`The commit ${session.baseSha} the session began on is not part of ${session.baseRef}.\n`);
+      return 1;
+    }
+    // The branches are built on that commit, and its workflows run when they are pushed. An
+    // earlier commit of the base branch may hold workflows that were changed for a reason.
+    if (run('git', ['diff', '--quiet', session.baseSha, context.baseHead, '--', '.github']).status !== 0) {
+      process.stderr.write(`The files under .github/ of ${session.baseRef} are no longer what they were at ${session.baseSha}, where the session began. Start the session again.\n`);
       return 1;
     }
 
@@ -973,7 +1027,12 @@ const main = (): number => {
         outcomes.push({ action: action.id, type: action.type, result: 'failed', detail: errorMessage(error) });
       }
     }
-    reportIsolation(context, outcomes);
+    try {
+      reportIsolation(context, outcomes);
+    } catch (error) {
+      // What was published is still reported below: only the comment that points to it is missing.
+      process.stderr.write(`The pull request the fix is about could not be told where its updates went: ${errorMessage(error)}\n`);
+    }
 
     const count = (result: Outcome['result']): number => outcomes.filter((outcome) => outcome.result === result).length;
     process.stdout.write(`${JSON.stringify({ dryRun, publisher, outcomes }, null, 2)}\n`);

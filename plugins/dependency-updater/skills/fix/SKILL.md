@@ -93,7 +93,7 @@ It creates a worktree and prints its path: at the base branch for an action of t
 
 ### Apply the update (type `open` only)
 
-Apply the `updates` of the action exactly as the `update` skill does: change the declaration and its digest, and update the lock file with the package manager in the mode that does not install or run anything. In a file under `.github/`, change the version an update names and its digest, and nothing else. When that edit is refused, do not try another way: abandon the action, with the refusal as the reason. Then verify:
+Apply the `updates` of the action exactly as the `update` skill does: change the declaration and its digest, and update the lock file with the package manager in the mode that does not install or run anything. In a file under `.github/`, change the version an update names and its digest, and nothing else. When that edit is refused, do not try another way: abandon the action, with the refusal as the reason. An update that would change a lock file under `.github/` cannot be published either: abandon the action and say so. Then verify:
 
 ```sh
 node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" verify <sessionDirectory> <id>
@@ -179,7 +179,7 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/publish.ts" <sessionDirectory> --pull-re
 
 Add `--no-automerge` when the user wants every fix to wait for them.
 
-The script publishes to the default branch of the repository. When `baseRef` of the pull request is another branch, add `--base <baseRef>`.
+The script publishes to the default branch of the repository. When `baseRef` of the pull request is another branch, add `--base <baseRef>`. `fetch-state.ts` takes the same option, and needs it to find a pull request into another branch by the name of its branch.
 
 ## 6. Report
 

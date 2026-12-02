@@ -470,6 +470,25 @@ export const strangerNote = (author: Author, account: string): string => {
     + `When ${account} is not the account that publishes, name the one that does in ${AUTHOR_VARIABLE}.`;
 };
 
+/**
+ * The pull requests a number, a URL or a branch names, among those of this repository into
+ * the base branch. A branch is looked up among the open ones, of which there is one at
+ * most: anyone who may open a pull request can open another from the same branch into
+ * another one, and write into it what they like.
+ */
+export const namedPullRequests = (value: string, base: string): { number: number; url: string }[] => {
+  type Found = { number: number; url: string; baseRefName: string; isCrossRepository: boolean };
+  const fields = 'number,url,baseRefName,isCrossRepository';
+  // It is passed to gh, which would read a value that starts with a dash as an option.
+  if (value === '' || value.startsWith('-')) {
+    throw new Error(`"${value}" does not name a pull request.`);
+  }
+  const candidates = /^\d+$/.test(value) || /^https?:\/\//.test(value)
+    ? [ghJson<Found>(['pr', 'view', value, '--json', fields])]
+    : ghJson<Found[]>(['pr', 'list', '--head', value, '--base', base, '--state', 'open', '--limit', '30', '--json', fields]);
+  return candidates.filter((candidate) => !candidate.isCrossRepository && candidate.baseRefName === base);
+};
+
 export const sessionFile = (directory: string): string => {
   return path.join(directory, SESSION_FILE_NAME);
 };

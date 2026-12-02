@@ -20,8 +20,11 @@ const VERSION = /(?<![A-Za-z0-9._+])(?:v?\d[A-Za-z0-9._+-]*|[0-9a-f]{7,128})(?![
  * What pinning adds to a line and takes away again, which is not a change of what is used:
  * the digest behind a Docker image, and the comment that names the version of a digest.
  */
-const PINNED_DIGEST = /@sha256:[0-9a-f]{64}/g;
-const VERSION_COMMENT = /\s+#\s*(?:tag=)?v?\d[A-Za-z0-9._+-]*\s*$/;
+const PINNED_DIGEST = /@sha256:([0-9a-f]{64})/g;
+const VERSION_COMMENT = /\s+#\s*(?:tag=)?(v?\d[A-Za-z0-9._+-]*)\s*$/;
+
+/** A version that is the id of a commit or the digest of an image. */
+const DIGEST = /^[0-9a-f]{40,128}$/;
 
 /**
  * What follows a version that is in truth part of a name: the owner of an action or the
@@ -38,30 +41,82 @@ const unpinned = (line: string): string => {
   return line.replaceAll(PINNED_DIGEST, '').replace(VERSION_COMMENT, '');
 };
 
-/** Whether `added` is `removed` with nothing but versions changed. */
-export const isVersionChange = (removed: string, added: string): boolean => {
+/** The versions a text holds, such as the `1.2.3` of the range `^1.2.3`. */
+export const versionsIn = (text: string): string[] => {
+  return [...text.matchAll(VERSION)].map((match) => match[0]);
+};
+
+/**
+ * The changes of versions that are expected of a file, which is what its updates say. A
+ * line that only changes a version can still change what runs: an address, a host or a
+ * condition can be written with a number in it. Where it matters, each version that changes
+ * therefore has to be one an update moves, to one that update moves it to.
+ */
+export type Expected = {
+  /** A version an update moves away from, and one it moves to. */
+  from: Set<string>;
+  to: Set<string>;
+}[];
+
+const moves = (expected: Expected, from: string, to: string): boolean => {
+  // A commit or a digest is not given up for a name that can be moved, such as a tag.
+  return (!DIGEST.test(from) || DIGEST.test(to)) && expected.some((update) => update.from.has(from) && update.to.has(to));
+};
+
+const reaches = (expected: Expected, to: string): boolean => {
+  const plain = to.replace(/^v(?=\d)/, '');
+  return expected.some((update) => [...update.to].some((version) => version.replace(/^v(?=\d)/, '') === plain));
+};
+
+/**
+ * Whether what pinning adds to a line is expected: the digest behind an image, and the
+ * version a comment names, are the same as before or what an update leads to. A line may
+ * not lose the digest it had.
+ */
+const pinsAsExpected = (removed: string, added: string, expected: Expected): boolean => {
+  const digests = (line: string): string[] => [...line.matchAll(PINNED_DIGEST)].map((match) => match[1] ?? '');
+  const before = digests(removed);
+  const after = digests(added);
+  const comment = VERSION_COMMENT.exec(added)?.[1];
+  return before.length <= after.length
+    && after.every((digest) => before.includes(digest) || reaches(expected, digest))
+    && (comment === undefined || comment === VERSION_COMMENT.exec(removed)?.[1] || reaches(expected, comment));
+};
+
+/**
+ * Whether `added` is `removed` with nothing but versions changed. With `expected`, each
+ * version that changes also has to be one of those.
+ */
+export const isVersionChange = (removed: string, added: string, expected?: Expected): boolean => {
   const before = unpinned(removed);
   const after = unpinned(added);
   if (before.replaceAll(VERSION, '\0') !== after.replaceAll(VERSION, '\0')) {
     return false;
   }
+  if (expected !== undefined && !pinsAsExpected(removed, added, expected)) {
+    return false;
+  }
   const old = [...before.matchAll(VERSION)];
   return [...after.matchAll(VERSION)].every((match, index) => {
-    return match[0] === old[index]?.[0]
-      || (!NAMES_SOMETHING.test(after.slice(match.index + match[0].length)) && !STARTS_ADDRESS.test(after.slice(0, match.index)));
+    const previous = old[index]?.[0] ?? '';
+    return match[0] === previous
+      || (!NAMES_SOMETHING.test(after.slice(match.index + match[0].length))
+        && !STARTS_ADDRESS.test(after.slice(0, match.index))
+        && (expected === undefined || moves(expected, previous, match[0])));
   });
 };
 
 /**
  * Whether a patch of one file, made without lines of context, changes nothing but versions:
  * the file is neither created nor deleted, its mode stays, and each line that is removed
- * is replaced by one that differs in its versions only.
+ * is replaced by one that differs in its versions only. With `expected`, those versions
+ * also have to be ones the updates of the file move.
  */
-export const changesVersionsOnly = (patch: string): boolean => {
+export const changesVersionsOnly = (patch: string, expected?: Expected): boolean => {
   const removed: string[] = [];
   const added: string[] = [];
   const paired = (): boolean => {
-    const result = removed.length === added.length && removed.every((line, index) => isVersionChange(line, added[index] ?? ''));
+    const result = removed.length === added.length && removed.every((line, index) => isVersionChange(line, added[index] ?? '', expected));
     removed.length = 0;
     added.length = 0;
     return result;

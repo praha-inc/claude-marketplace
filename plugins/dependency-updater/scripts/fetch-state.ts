@@ -3,7 +3,7 @@
  * the logs of the failed steps, and says what may be done about it. Nothing on GitHub is
  * changed.
  *
- * Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>]
+ * Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>] [--base <branch>]
  *        node fetch-state.ts --session <directory>
  *
  * Prints JSON with a `decision`: `proceed`, with the directory of the session, or `stop`,
@@ -28,6 +28,7 @@ import {
   git,
   isOpenedBy,
   MAX_FIX_ATTEMPTS,
+  namedPullRequests,
   printSummary,
   publishingAccount,
   reprintSummary,
@@ -148,12 +149,12 @@ const stop = (reason: string, pullRequest?: PullRequest): number => {
 
 const main = (): number => {
   const { values, positionals } = parseArgs({
-    options: { output: { type: 'string' }, session: { type: 'string' } },
+    options: { output: { type: 'string' }, session: { type: 'string' }, base: { type: 'string' } },
     allowPositionals: true,
   });
   const [target] = positionals;
   if (target === undefined && values.session === undefined) {
-    process.stderr.write('Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>]\n       node fetch-state.ts --session <directory>\n');
+    process.stderr.write('Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>] [--base <branch>]\n       node fetch-state.ts --session <directory>\n');
     return 1;
   }
 
@@ -164,7 +165,18 @@ const main = (): number => {
     }
 
     const repository = currentRepository();
-    const pullRequest = ghJson<PullRequest>(['pr', 'view', target, '--json', FIELDS]);
+    // Looked up the way publish.ts does it, so that both are about the same pull request.
+    const base = values.base ?? repository.defaultBranch;
+    const named = namedPullRequests(target, base);
+    const [found] = named;
+    if (found === undefined) {
+      return stop(`"${target}" names no open pull request of this repository into ${base}. Pass --base when another branch than the default one is meant.`);
+    }
+    if (1 < named.length) {
+      process.stderr.write(`"${target}" names more than one pull request into ${base}.\n`);
+      return 1;
+    }
+    const pullRequest = ghJson<PullRequest>(['pr', 'view', String(found.number), '--json', FIELDS]);
     if (!new URL(pullRequest.url).pathname.toLowerCase().startsWith(`/${repository.name.toLowerCase()}/`)) {
       process.stderr.write(`${pullRequest.url} is not a pull request of ${repository.name}, which is the repository of this directory.\n`);
       return 1;

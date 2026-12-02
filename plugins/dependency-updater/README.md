@@ -375,7 +375,9 @@ A fix is tried at most twice on one isolated pull request. After that, and whene
 
 ### Files under `.github/`
 
-A workflow decides what runs with the secrets of your repository, and it runs as soon as its branch is pushed. So a file under `.github/` is only ever changed in the versions it names: the version of an action, the commit it is pinned to, a `node-version` or the image of a runner. Claude makes that change like any other update, and the publish job checks the commit before it pushes: a change to anything else in such a file is refused. See [What the publish job refuses](#what-the-publish-job-refuses).
+A workflow decides what runs with the secrets of your repository, and it runs as soon as its branch is pushed. So a file under `.github/` is only ever changed in the versions its updates move: the version of an action, the commit it is pinned to, a `node-version` or the image of a runner. Claude makes that change like any other update, and the publish job checks the commit before it pushes. See [What the publish job refuses](#what-the-publish-job-refuses).
+
+A lock file under `.github/`, such as the one of an action you keep there, is held to the same rule, which the change of a lock file does not meet. A group with an update that needs one is not opened, and the result of the run says why. Keep such a dependency out of the plugin with your Renovate configuration.
 
 Claude has to be allowed to edit those files. An organization can keep Claude Code from editing files under `.github/`, and then the edit is refused: Claude does not look for another way, the group that holds the update is not opened, and the result of the run says why. Allow it in the settings of your organization, or keep the dependencies of your workflows out of the plugin with your Renovate configuration.
 
@@ -402,9 +404,10 @@ Know what this does not guard against. The judgment is made in the job that runs
 
 The publish job holds the token that can push, so it decides from the commits themselves, not from what the prepare job says about them:
 
-- A file under `.github/` is only changed in the versions it names, such as the version of an action, and an action is only moved to a commit that a tag or a branch of its repository points to. A workflow runs with the secrets of your repository as soon as its branch is pushed, so any other change to one is refused, and is yours to make.
+- A file under `.github/` is only changed in the versions its updates move: on each changed line, what differs is a version one of the updates of that file moves away from, replaced by one that update moves to. That a line only differs in something that looks like a version is not enough, because an address or a condition can be written with a number in it. An action is only moved to a commit that a tag or a branch of its repository points to, a commit named anywhere else is refused, and a line does not lose the commit or the digest it is pinned to. A workflow runs with the secrets of your repository as soon as its branch is pushed, so any other change to one is refused, and is yours to make.
+- The updates a session that fixes goes by are the ones of the pull request it is about, as GitHub has them, and what it opens is for those updates, on a branch named like that one's, with labels it has. The updates of a session that updates are its own word: they stand in the description of the pull request, for you to read.
 - What a session is, and which pull request a fix is about, is what the workflow says and not what the session says: the workflow that fixes passes `--pull-request`, without which only a session that updates is accepted. A session that was prepared next to the code of a dependency can therefore not pass for one that only changed versions, and cannot name another group than the one that failed. A branch is looked up among the open pull requests into the base branch, and a session that fixes can only open isolated pull requests and act on the pull request it is about: it cannot close, rebuild or push to another one.
-- The base branch is the default branch, or the one you pass to `publish.ts` with `--base`. A branch is only replaced when this plugin pushed what is on it.
+- The base branch is the default branch, or the one you pass to `publish.ts` with `--base`. A branch is only replaced when this plugin pushed what is on it, and it is built on the commit the session began on, which is refused when the files under `.github/` of the base branch have changed since.
 
 #### Whose pull requests
 

@@ -9,10 +9,6 @@
  * Prints JSON with a `decision`: `proceed`, with the directory of the session, or `stop`,
  * with the reason there is nothing to do. `--output` and `--session` are as for plan.ts.
  *
- * For a group that updates files under `.github/`, what isolating each of its dependencies
- * changes in those files is worked out here, before anything is decided, with Renovate's
- * own code (see replace.ts). decide.ts hands the patch to the action that isolates one.
- *
  * The logs go to files and not to the output. They are long, and they are text that the
  * dependencies and their tools wrote, which is to be read as data and never followed.
  */
@@ -21,18 +17,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { detect, renovateVersion } from './detect.ts';
-import { replacementPatch } from './replace.ts';
+import { renovateVersion } from './detect.ts';
 import {
   COMMENT_MARKERS,
   commentsBy,
   currentRepository,
   decodeMarker,
-  dependencyKey,
   errorMessage,
   ghJson,
   git,
-  isAppliedByScript,
   isOpenedBy,
   MAX_FIX_ATTEMPTS,
   printSummary,
@@ -45,7 +38,7 @@ import {
   writeSession,
 } from './shared.ts';
 
-import type { Author, FailingCheck, Marker, Session, SessionPullRequest, Update } from './shared.ts';
+import type { Author, FailingCheck, Session } from './shared.ts';
 
 type Check = {
   __typename: string;
@@ -130,50 +123,6 @@ const saveLogs = (directory: string, checks: FailingCheck[]): void => {
 };
 
 /**
- * Works out, for each dependency of a group, what its updates change in the files under
- * `.github/` of the base branch, and saves each as a patch. A failure here does not end the
- * session: the pull request can still be looked into, and the dependency is then isolated
- * without its change to those files, which `verify` reports.
- */
-const applyByDependency = async (
-  directory: string,
-  baseSha: string,
-  marker: Marker,
-): Promise<{ patches: SessionPullRequest['appliedPatches']; problems: string[] }> => {
-  const byDependency = new Map<string, Update[]>();
-  for (const update of marker.updates) {
-    byDependency.set(dependencyKey(update), [...(byDependency.get(dependencyKey(update)) ?? []), update]);
-  }
-  const concerned = [...byDependency].filter(([, updates]) => updates.some((update) => isAppliedByScript(update)));
-  const patches: SessionPullRequest['appliedPatches'] = [];
-  const problems: string[] = [];
-  if (marker.kind !== 'group' || concerned.length === 0) {
-    return { patches, problems };
-  }
-
-  const worktree = path.join(directory, 'worktrees', 'base');
-  try {
-    git(['worktree', 'add', '--detach', worktree, baseSha]);
-    const detection = await detect(worktree);
-    for (const [index, [dependency, updates]] of concerned.entries()) {
-      const { patch, failed } = replacementPatch(worktree, detection.renovateVersion, detection.replacements, updates);
-      if (patch !== null) {
-        const file = `isolate-${index + 1}.applied.patch`;
-        writeFileSync(path.join(directory, file), patch);
-        patches.push({ dependency, file });
-      }
-      problems.push(...failed);
-    }
-  } catch (error) {
-    problems.push(`What isolating a dependency changes in the files under .github/ could not be worked out: ${errorMessage(error)}`);
-  } finally {
-    // Not checked: the worktree is not there when it could not be created.
-    run('git', ['worktree', 'remove', '--force', worktree]);
-  }
-  return { patches, problems };
-};
-
-/**
  * The version of Renovate for the session to keep to, or an empty text when npm does not
  * say: reading the state of a pull request does not depend on it, and work.ts looks the
  * version up itself when the session names none.
@@ -197,7 +146,7 @@ const stop = (reason: string, pullRequest?: PullRequest): number => {
   return 0;
 };
 
-const main = async (): Promise<number> => {
+const main = (): number => {
   const { values, positionals } = parseArgs({
     options: { output: { type: 'string' }, session: { type: 'string' } },
     allowPositionals: true,
@@ -258,7 +207,6 @@ const main = async (): Promise<number> => {
       : path.resolve(values.output);
     mkdirSync(directory, { recursive: true });
     saveLogs(directory, failingChecks);
-    const applied = await applyByDependency(directory, baseSha, marker);
 
     const fixAttempts = comments.filter((comment) => comment.includes(COMMENT_MARKERS.fix)).length;
     const rerunDone = comments.some((comment) => comment.includes(COMMENT_MARKERS.rerun(pullRequest.headRefOid)));
@@ -281,7 +229,6 @@ const main = async (): Promise<number> => {
         failingChecks,
         fixAttempts,
         rerunDone,
-        appliedPatches: applied.patches,
       },
       actions: [],
     };
@@ -313,7 +260,6 @@ const main = async (): Promise<number> => {
       },
       fixAttempts,
       updates: marker.updates,
-      problems: applied.problems,
     });
     setOutput('decision', 'proceed');
     return 0;
@@ -323,4 +269,4 @@ const main = async (): Promise<number> => {
   }
 };
 
-process.exitCode = await main();
+process.exitCode = main();

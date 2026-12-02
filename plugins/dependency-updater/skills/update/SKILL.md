@@ -12,7 +12,7 @@ The arguments, if any were given with the command: $ARGUMENTS
 
 Talk to the user in the language they use. Write what goes into a pull request in the language the repository's recent pull requests are written in.
 
-Renovate decides what is updated and how it is grouped, and scripts do the reading and writing on GitHub, so that those parts come out the same every time. Your part is the one in between: changing the files so that each update is applied. The files under `.github/` are the exception: a script changes those, with the code Renovate itself applies an update with, because a workflow decides what runs with the secrets of the repository.
+Renovate decides what is updated and how it is grouped, and scripts do the reading and writing on GitHub, so that those parts come out the same every time. Your part is the one in between: changing the files so that each update is applied.
 
 The scripts are in `${CLAUDE_SKILL_DIR}/../../scripts/`. They need Node.js 24 or later, because they run Renovate with `npx`, and the GitHub CLI.
 
@@ -51,15 +51,15 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" begin <sessionDirectory> <id>
 
 It creates a git worktree at the base branch and prints its path as `worktree`, with the `updates` again. Make every change of this action inside that worktree, and nowhere else. The working tree of the user is not touched by this skill.
 
-It also puts in place what the updates change in the files under `.github/`, and prints those files as `appliedByScript`. They are done: do not edit a file under `.github/` yourself, in any way. A lock file there is still the package manager's to update, as below.
-
 `end` and `abandon` remove the worktree. A shell that is still inside it then has no directory, and its next command does not run: when a command has to run in the worktree, such as the package manager, go back to where you started before either of the two.
 
 ### Apply the updates
 
 Each update names its `manager`, the `packageFile` the dependency is declared in, the `depName`, and where it goes: from `currentValue` to `newValue`, and from `currentDigest` to `newDigest` when it is pinned by a digest.
 
-The updates whose `packageFile` is under `.github/` are applied already. Apply the others. Change the files with the tool that edits a file, one declaration at a time, and not with a shell command such as `sed`: where this skill runs in CI, the shell is there for the scripts and the package manager. Run the commands of this skill one by one as well, not chained into one, so that a refusal stops one step and not the action. An action whose updates are all under `.github/` needs no change from you: go on to verify it.
+Change the files with the tool that edits a file, one declaration at a time, and not with a shell command such as `sed`: where this skill runs in CI, the shell is there for the scripts and the package manager. Run the commands of this skill one by one as well, not chained into one, so that a refusal stops one step and not the action.
+
+A file under `.github/`, such as a workflow, decides what runs with the secrets of the repository. In such a file, change the version an update names and its digest, on the line that declares it, and nothing else: no other line, no whitespace, no comment besides the version next to a digest. The script that publishes refuses a commit that changes more. Where you are not allowed to edit such a file, the edit is refused. Do not try another way then, such as the shell: abandon the action, with the refusal as the reason.
 
 - **Change the declaration.** Open `packageFile`, find where `depName` is declared, and replace the old value with the new one. Keep everything else on the line as it is, such as a range prefix that `newValue` already carries, or quotes.
 - **Change the digest with it.** For a dependency pinned by a digest, such as `uses: actions/checkout@<commit> # v6.0.1` or `FROM node:24-alpine@sha256:…`, replace the digest with `newDigest` and the version next to it with `newValue`. An update of type `pinDigest` adds the digest where there was none: `uses: actions/checkout@v6` becomes `uses: actions/checkout@<newDigest> # v6`. Other updates can carry a `newDigest` too, such as the checksum of an npm package. That one is written nowhere by hand: it ends up in the lock file.
@@ -91,7 +91,7 @@ Change nothing else. Do not install the dependencies, do not run the code or the
 node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" verify <sessionDirectory> <id>
 ```
 
-It runs Renovate in the worktree. An update that was applied is no longer reported, so every update of the action must be gone. When it prints `"verified": false`, read `problems`, correct the files, and run it again. It names the update that is still reported, which usually means the declaration was changed in the wrong place or to the wrong value. When the update it names is one of a file under `.github/`, the script could not apply it: abandon the action with that as the reason, and do not apply it by hand.
+It runs Renovate in the worktree. An update that was applied is no longer reported, so every update of the action must be gone. When it prints `"verified": false`, read `problems`, correct the files, and run it again. It names the update that is still reported, which usually means the declaration was changed in the wrong place or to the wrong value.
 
 For an action of kind `isolated`, the script then puts back the changes the pull request held besides its update, and prints `"carriedFix": true`. Those changes are someone's fix, checked when it was made: leave them exactly as they are, and do not run or change anything because of them. When it prints `"carriedFix": false`, they no longer apply to the base branch. Abandon the action with that as the reason. The pull request then stays as it is, for a person to bring up to date.
 

@@ -52,7 +52,7 @@ Settings that decide when Renovate itself would act, such as `schedule`, `prHour
 
 Two workflows run the two skills: one on a schedule, and one whenever the checks of a pull request of this plugin fail. Each has two jobs:
 
-- **Prepare** has a token that can only read. A script of this plugin starts the session: it runs Renovate, and works out what the updates change in the files under `.github/`. Then Claude does the rest, when there is any. What should happen is written, as patches and a list of actions, to a directory that is passed on as an artifact.
+- **Prepare** has a token that can only read. A script of this plugin starts the session: it runs Renovate and works out what has to be done. Then Claude does the rest, when there is any. What should happen is written, as patches and a list of actions, to a directory that is passed on as an artifact.
 - **Publish** runs one script of this plugin, with a token that can write. It runs neither Claude nor any code of your repository or its dependencies.
 
 The split is there because fixing an update means running a dependency that was released days ago, and that must not happen next to a token that can change your workflows. The publish job does not take the prepared session at its word either: see [What merges on its own](#what-merges-on-its-own).
@@ -211,7 +211,7 @@ jobs:
 - `claude_code_oauth_token` can be used in place of `anthropic_api_key`.
 - `DEPENDENCY_UPDATER_AUTHOR` names the account whose pull requests are the plugin's own: your App, as `your-app-slug[bot]`. The prepare job needs to be told, because it reads with the token of GitHub Actions and not with the one of the App. The publish job is not told: it asks GitHub which account its token acts as, and fails when the session was prepared for another. See [Whose pull requests](#whose-pull-requests).
 - `allowed_bots` names your App, with its slug in place of `your-app-slug`. The workflow that fixes starts this one with the token of the App, to rebuild a group without the dependency it just isolated, and the action does not run for a bot it was not told about. With `allowed_bots` set, the action does not let Claude run a command the allowed tools do not cover.
-- The plan is made in a step of its own, before Claude runs. Claude is then only started when an update is left to apply, and not on a day with nothing to do. It also means that what happens to the files under `.github/` is settled before Claude starts: see [Files under `.github/`](#files-under-github).
+- The plan is made in a step of its own, before Claude runs. Claude is then only started when an update is left to apply, and not on a day with nothing to do.
 - `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` keeps Claude Code from moving a command or an agent to the background. In a job, the session is over when Claude ends its turn, and what still runs in the background then never reports: an action that waited for it is left unprepared, which fails the publish job.
 - The plugin is loaded from the checkout, with `--plugin-dir`, so that the step that plans and Claude run the same scripts. `--add-dir` lets Claude work in the directory of the session, which is outside the checkout. `sparse-checkout` leaves the other plugins of the marketplace out of the job.
 - The allowed tools are what the skill needs: `node` to run the plugin's scripts, which run Renovate and git, `Write` and `Edit` to change the files, and the commands of your package manager that update the lock file without installing. Replace the pnpm commands with the ones for yours, as the skill lists them. Do not allow the package manager as a whole: installing would run the code of the dependencies.
@@ -346,8 +346,8 @@ jobs:
 
 ### Updating
 
-1. **Plan**: A script runs Renovate on the base branch and reads the branches it would create, with their updates and settings. It compares them with the pull requests this plugin has open and decides what to do for each group. It also works out what the updates change in the files under `.github/`.
-2. **Apply**: For each group, Claude changes the declarations in the other files in a git worktree, and updates the lock file with the package manager, without installing anything.
+1. **Plan**: A script runs Renovate on the base branch and reads the branches it would create, with their updates and settings. It compares them with the pull requests this plugin has open and decides what to do for each group.
+2. **Apply**: For each group, Claude changes the declarations in a git worktree, and updates the lock file with the package manager, without installing anything.
 3. **Verify**: A script runs Renovate again in the worktree. An update that was applied is no longer reported, so one that is still there was not applied correctly.
 4. **Publish**: A script builds the commit, pushes the branch, and creates or updates the pull request with the title and labels Renovate gave it. It turns on auto-merge where the configuration says so.
 
@@ -375,9 +375,9 @@ A fix is tried at most twice on one isolated pull request. After that, and whene
 
 ### Files under `.github/`
 
-Claude does not edit a file under `.github/`. A lock file there is still updated with the package manager. A workflow decides what runs with the secrets of your repository, and where Claude runs in CI it is not allowed to edit one. The updates of those files, such as the version of an action, the commit it is pinned to, a `node-version` or the image of a runner, are applied by a script, with the code Renovate itself applies them with, from what Renovate reported and nothing else. The file comes out as it would in a pull request of Renovate.
+A workflow decides what runs with the secrets of your repository, and it runs as soon as its branch is pushed. So a file under `.github/` is only ever changed in the versions it names: the version of an action, the commit it is pinned to, a `node-version` or the image of a runner. Claude makes that change like any other update, and the publish job checks the commit before it pushes: a change to anything else in such a file is refused. See [What the publish job refuses](#what-the-publish-job-refuses).
 
-The script does this when a session begins: with the plan when updating, and when the state of a failing pull request is read, for each dependency that could be isolated. In the workflows above that is a step before Claude is started. An update the script cannot place is not applied by other means: its group is not opened, and the result of the run says why.
+Claude has to be allowed to edit those files. An organization can keep Claude Code from editing files under `.github/`, and then the edit is refused: Claude does not look for another way, the group that holds the update is not opened, and the result of the run says why. Allow it in the settings of your organization, or keep the dependencies of your workflows out of the plugin with your Renovate configuration.
 
 It follows that a dependency whose update only passes with another change to a workflow, such as a new input of an action, is isolated without a fix, and waits for you.
 
@@ -431,7 +431,6 @@ An isolated pull request conflicts with the base branch as soon as another updat
 - Without the app there is no Dependency Dashboard, and no pull requests raised by vulnerability alerts. An update your configuration holds back for approval on the dashboard (`dependencyDashboardApproval`) is therefore never opened.
 - The grouping, titles, labels and auto-merge setting are read from messages Renovate logs, which it does not promise to keep. The plugin runs the latest version of Renovate, looked up when a session begins and kept for the whole session. When a new version changes those messages, the plugin fails instead of deciding there is nothing to update: it does so when Renovate reports updates and the log names no branch for them, and when Renovate gave the repository up. Set `DEPENDENCY_UPDATER_RENOVATE_VERSION` to a version, such as `45.5.0`, to keep to one that is known to work. The plugin was written against 45.5.0. Whichever version runs, its own dependencies are installed as they were when that version was published, and not as they are at the moment of the run: a package that was published seconds ago may not be served by the registry yet, and nobody has run it.
 - Renovate decides from the history whether titles follow Conventional Commits, but not when it runs locally. The plugin makes that decision itself: when at least half of the last twenty commits have a prefix such as `deps:`, it tells Renovate to use one. A `semanticCommits` setting in your configuration takes precedence.
-- The updates of files under `.github/` are applied by calling functions inside the Renovate package, which it does not promise to keep either. They are called at the version the session runs, and an update they cannot apply, also because a new version moved those functions, leaves its group unopened rather than half applied.
 - Lock file maintenance is not done.
 - An isolated pull request is not moved to newer versions. That is left to whoever reviews it.
 - Commits are made without running git hooks, because they are built in a temporary worktree where the tools a hook calls are not installed.

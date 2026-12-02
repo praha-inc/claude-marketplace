@@ -9,9 +9,7 @@
  *        node work.ts abandon <session directory> <action> <reason>
  *
  * - `begin` creates the worktree: at the base branch for an action that opens a pull
- *   request, and at the head of the pull request for one that fixes it. For the former it
- *   puts in place what the updates change in the files under `.github/`, which was worked
- *   out when the session began (see replace.ts).
+ *   request, and at the head of the pull request for one that fixes it.
  * - `verify` checks that the updates of an `open` action were applied, by asking Renovate
  *   again in the worktree: an update that was applied is no longer reported. The changes
  *   so far become the first patch, the one that only updates. For an isolated pull request
@@ -90,7 +88,7 @@ const stagedPatch = (worktree: string): string => {
 };
 
 const begin = (directory: string, session: Session, action: OpenAction | FixAction): number => {
-  const { worktree, applied } = actionFiles(directory, action.id);
+  const { worktree } = actionFiles(directory, action.id);
   if (existsSync(worktree)) {
     process.stderr.write(`The action ${action.id} was already begun in ${worktree}. Go on there, or abandon it first.\n`);
     return 1;
@@ -102,23 +100,12 @@ const begin = (directory: string, session: Session, action: OpenAction | FixActi
   }
   git(['worktree', 'add', '--detach', worktree, start]);
 
-  let appliedByScript: string[] = [];
-  if (action.type === 'open' && existsSync(applied)) {
-    const result = run('git', ['apply', applied], { cwd: worktree });
-    if (result.status !== 0) {
-      removeWorktree(worktree);
-      process.stderr.write(`The updates of the files under .github/ do not apply to ${start}:\n${result.stderr.trim()}\n`);
-      return 1;
-    }
-    appliedByScript = changedFiles(worktree);
-  }
-
   print({
     worktree,
     action: action.id,
     type: action.type,
     ...(action.type === 'open'
-      ? { kind: action.kind, branch: action.branch, title: action.title, appliedByScript, updates: action.updates }
+      ? { kind: action.kind, branch: action.branch, title: action.title, updates: action.updates }
       : { pullRequest: action.pullRequest, branch: action.branch }),
   });
   return 0;
@@ -280,7 +267,6 @@ const abandon = (directory: string, session: Session, action: Action, reason: st
   removeWorktree(files.worktree);
   rmSync(files.patch, { force: true });
   rmSync(files.fixPatch, { force: true });
-  rmSync(files.applied, { force: true });
   rmSync(files.carried, { force: true });
   action.status = 'failed';
   action.note = reason;

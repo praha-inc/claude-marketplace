@@ -17,9 +17,6 @@
  * With `--session`, nothing is planned: the summary of the session that was started in that
  * directory is printed again. A workflow starts the session in a step of its own, before
  * Claude runs, and the skill reads the plan this way.
- *
- * What the updates change in the files under `.github/` is worked out here, with Renovate's
- * own code, and saved as a patch for each action (see replace.ts).
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,7 +26,6 @@ import { parseArgs } from 'node:util';
 
 import { detect, detectedKeys } from './detect.ts';
 import { reconcile } from './reconcile.ts';
-import { replacementPatch } from './replace.ts';
 import {
   actionFiles,
   currentRepository,
@@ -177,7 +173,6 @@ const main = async (): Promise<number> => {
     let detection;
     let reconciliation;
     let strangers: string[];
-    const notApplied: string[] = [];
     try {
       detection = await detect(worktree);
       const fetched = await fetchPullRequests(baseRef, author);
@@ -195,16 +190,10 @@ const main = async (): Promise<number> => {
         }
         // The directory may have held a session before, whose files are not this action's.
         const files = actionFiles(directory, action.id);
-        rmSync(files.applied, { force: true });
         rmSync(files.carried, { force: true });
         if (action.kind === 'isolated') {
           carryFix(directory, action, baseSha);
         }
-        const { patch, failed } = replacementPatch(worktree, detection.renovateVersion, detection.replacements, action.updates);
-        if (patch !== null) {
-          writeFileSync(files.applied, patch);
-        }
-        notApplied.push(...failed.map((reason) => `${action.id}: ${reason}`));
       }
     } finally {
       git(['worktree', 'remove', '--force', worktree]);
@@ -244,7 +233,7 @@ const main = async (): Promise<number> => {
       excluded: reconciliation.excluded,
       ignored: detection.ignored,
       skipped: detection.skipped,
-      problems: [...detection.problems, ...notApplied, ...strangers],
+      problems: [...detection.problems, ...strangers],
     });
     setOutput('pending', String(pendingCount(session.actions)));
     return 0;

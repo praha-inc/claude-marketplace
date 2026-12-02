@@ -133,12 +133,6 @@ export type SessionPullRequest = {
   fixAttempts: number;
   /** Whether the failed jobs of this head were already run a second time. */
   rerunDone: boolean;
-  /**
-   * For a group: the patches that apply the updates of one dependency to the files under
-   * `.github/`, by the key of the dependency. fetch-state.ts writes them before anything is
-   * decided, and decide.ts hands one to the action that isolates the dependency.
-   */
-  appliedPatches: { dependency: string; file: string }[];
 };
 
 export type Session = {
@@ -316,16 +310,6 @@ export const isDigestUpdate = (update: Update): boolean => {
  */
 export const rewritesDeclaration = (update: Update): boolean => {
   return update.newValue !== update.currentValue || (isDigestUpdate(update) && update.newDigest !== update.currentDigest);
-};
-
-/**
- * Whether a script of this plugin applies an update, and not whoever prepares the action:
- * one that changes a file under `.github/`. Those files decide what runs with the secrets of
- * the repository, so what happens to them is worked out from what Renovate reported alone,
- * by the code Renovate itself applies an update with (replace.ts).
- */
-export const isAppliedByScript = (update: Update): boolean => {
-  return update.packageFile.startsWith('.github/') && rewritesDeclaration(update);
 };
 
 export const slug = (text: string): string => {
@@ -558,11 +542,9 @@ export const nextActionId = (session: Session): string => {
 };
 
 /** The files of an action in the directory of a session. */
-export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; applied: string; carried: string; notes: string; worktree: string } => {
+export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; carried: string; notes: string; worktree: string } => {
   return {
     patch: path.join(directory, `${id}.patch`),
-    // The part of the update a script applied when the session began, for work.ts to put into the worktree.
-    applied: path.join(directory, `${id}.applied.patch`),
     fixPatch: path.join(directory, `${id}.fix.patch`),
     // What an isolated pull request holds besides its update, to put back when it is rebuilt.
     carried: path.join(directory, `${id}.carried.patch`),

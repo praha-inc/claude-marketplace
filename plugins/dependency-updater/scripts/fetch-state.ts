@@ -171,7 +171,7 @@ const main = (): number => {
     const named = namedPullRequests(target, base);
     const [found] = named;
     if (found === undefined) {
-      return stop(`"${target}" names no open pull request from a branch of this repository into ${base}. Pass --base when its branch goes into another one than the default.`);
+      return stop(`"${target}" names no pull request from a branch of this repository, or, as the name of a branch, no open one into ${base}. Pass --base when the branch goes into another one than the default.`);
     }
     if (1 < named.length) {
       process.stderr.write(`"${target}" names more than one pull request into ${base}.\n`);
@@ -180,11 +180,13 @@ const main = (): number => {
     if (values.base !== undefined && found.baseRefName !== values.base) {
       return stop(`${found.url} goes into ${found.baseRefName}, and not into ${values.base}, which --base names.`);
     }
-    const pullRequest = ghJson<PullRequest>(['pr', 'view', String(found.number), '--json', FIELDS]);
-    if (!new URL(pullRequest.url).pathname.toLowerCase().startsWith(`/${repository.name.toLowerCase()}/`)) {
-      process.stderr.write(`${pullRequest.url} is not a pull request of ${repository.name}, which is the repository of this directory.\n`);
+    // Before it is read by its number: a URL can name a pull request of another repository,
+    // and the same number here is another pull request.
+    if (!new URL(found.url).pathname.toLowerCase().startsWith(`/${repository.name.toLowerCase()}/`)) {
+      process.stderr.write(`${found.url} is not a pull request of ${repository.name}, which is the repository of this directory.\n`);
       return 1;
     }
+    const pullRequest = ghJson<PullRequest>(['pr', 'view', String(found.number), '--json', FIELDS]);
 
     const marker = decodeMarker(pullRequest.body);
     if (pullRequest.state !== 'OPEN') {

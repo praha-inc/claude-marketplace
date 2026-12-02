@@ -37,8 +37,20 @@ const NAMES_SOMETHING = /^(?:\/|["']?\s*[:=])/;
 /** What precedes a version that is in truth the host of an address. */
 const STARTS_ADDRESS = /\/\/$/;
 
+/** A line without what pinning adds. The comment first: a digest that stands in one is not behind an image. */
 const unpinned = (line: string): string => {
-  return line.replaceAll(PINNED_DIGEST, '').replace(VERSION_COMMENT, '');
+  return line.replace(VERSION_COMMENT, '').replaceAll(PINNED_DIGEST, '');
+};
+
+/** The digests behind the images of a line, each by where it stands in the line without them. */
+const pinsOf = (line: string): Map<number, string> => {
+  const pins = new Map<number, string>();
+  let taken = 0;
+  for (const match of line.replace(VERSION_COMMENT, '').matchAll(PINNED_DIGEST)) {
+    pins.set(match.index - taken, match[1] ?? '');
+    taken += match[0].length;
+  }
+  return pins;
 };
 
 /** The versions a text holds, such as the `1.2.3` of the range `^1.2.3`. */
@@ -71,15 +83,14 @@ const reaches = (expected: Expected, to: string): boolean => {
 /**
  * Whether what pinning adds to a line is expected: the digest behind an image, and the
  * version a comment names, are the same as before or what an update leads to. A line may
- * not lose the digest it had.
+ * not lose a digest it had, and may not move it to where it pins nothing.
  */
 const pinsAsExpected = (removed: string, added: string, expected: Expected): boolean => {
-  const digests = (line: string): string[] => [...line.matchAll(PINNED_DIGEST)].map((match) => match[1] ?? '');
-  const before = digests(removed);
-  const after = digests(added);
+  const before = pinsOf(removed);
+  const after = pinsOf(added);
   const comment = VERSION_COMMENT.exec(added)?.[1];
-  return before.length <= after.length
-    && after.every((digest) => before.includes(digest) || reaches(expected, digest))
+  return [...before.keys()].every((place) => after.has(place))
+    && [...after].every(([place, digest]) => digest === before.get(place) || reaches(expected, digest))
     && (comment === undefined || comment === VERSION_COMMENT.exec(removed)?.[1] || reaches(expected, comment));
 };
 

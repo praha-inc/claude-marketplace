@@ -33,7 +33,8 @@
  *   pull request it is about, as GitHub has them. Those of an `update` session are its own
  *   word, and stand in the description of the pull request for whoever reads it.
  * - What a `fix` session opens is for updates of the pull request it is about, on a branch
- *   named like that one's, with labels it has.
+ *   named for its dependency the way decide.ts names it, with labels it has.
+ * - A pull request an action names is only acted on when it goes into the base branch.
  * - The branches are built on the commit the session began on, which is refused when the
  *   files under `.github/` of the base branch have changed since.
  * - A pull request only merges on its own when its commit changes lock files and, in the
@@ -78,6 +79,7 @@ import {
   readSession,
   rewritesDeclaration,
   run,
+  slug,
   tokenAccount,
   updateKey,
   withMarker,
@@ -130,6 +132,7 @@ type PullRequest = {
   author: Author;
   headRefName: string;
   headRefOid: string;
+  baseRefName: string;
   isCrossRepository: boolean;
   autoMergeRequest: unknown;
 };
@@ -162,7 +165,7 @@ type Context = {
   publisher: string;
 };
 
-const PULL_REQUEST_FIELDS = 'id,number,url,state,title,body,author,headRefName,headRefOid,isCrossRepository,autoMergeRequest';
+const PULL_REQUEST_FIELDS = 'id,number,url,state,title,body,author,headRefName,headRefOid,baseRefName,isCrossRepository,autoMergeRequest';
 
 /**
  * Whether a pull request is one of this plugin, as far as who opened it goes: the account
@@ -227,13 +230,15 @@ const outcome = (action: Action, result: Outcome['result'], detail: string, rest
 
 /**
  * The pull request an action names, with what its marker says, or why it is not one to act
- * on: only an open pull request of this plugin is.
+ * on: only an open pull request of this plugin into the base branch of the session is. One
+ * into another branch belongs to the runs for that branch, and a commit built on this one
+ * would carry this branch into it.
  */
 const ownPullRequest = (context: Context, number: unknown): { pullRequest: PullRequest; marker: Marker } | string => {
   const pullRequest = fetchPullRequest(assertNumber(number));
   const marker = decodeMarker(pullRequest.body);
-  if (pullRequest.state !== 'OPEN' || marker === null || !isOwn(context, pullRequest)) {
-    return `#${pullRequest.number} is not an open pull request that ${context.publisher} opened with this plugin.`;
+  if (pullRequest.state !== 'OPEN' || marker === null || !isOwn(context, pullRequest) || pullRequest.baseRefName !== context.session.baseRef) {
+    return `#${pullRequest.number} is not an open pull request into ${context.session.baseRef} that ${context.publisher} opened with this plugin.`;
   }
   return { pullRequest, marker };
 };
@@ -549,7 +554,9 @@ const whyIsolatedWaits = (context: Context, action: OpenAction): string | null =
   if (context.about === null || action.pullRequest !== null) {
     return 'only a pull request that a fix newly opens for a dependency of a group can';
   }
-  const { pullRequest: group, marker } = context.about;
+  // Read again: an action before this one may have handed the group over, which turns its merging off.
+  const { marker } = context.about;
+  const group = fetchPullRequest(context.about.pullRequest.number);
   if (group.state !== 'OPEN' || marker.kind !== 'group' || marker.head !== group.headRefOid) {
     return `#${group.number} is not an open group that ${context.publisher} opened, as it was pushed`;
   }
@@ -586,8 +593,11 @@ const open = (context: Context, action: OpenAction): Outcome => {
     const about = context.about.marker;
     const known = new Map(about.updates.map((update) => [updateKey(update), update]));
     updates = action.updates.flatMap((update) => known.get(updateKey(update)) ?? []);
-    if (updates.length !== action.updates.length || !branch.startsWith(branchPrefix(about.branch))) {
-      throw new Error(`The action is not one for updates of #${context.about.pullRequest.number}, on a branch named like its own.`);
+    // The name decide.ts gives the branch: what the branches of the repository share, then
+    // the dependency. The shared part alone is nothing when their names have no slash.
+    const prefix = branchPrefix(about.branch);
+    if (updates.length !== action.updates.length || !updates.some((update) => branch.startsWith(`${prefix}${slug(update.depName)}-`))) {
+      throw new Error(`The action is not one for updates of #${context.about.pullRequest.number}, on a branch named for its dependency like the branches of this plugin.`);
     }
     labels = labels.filter((label) => about.labels.includes(label));
   }

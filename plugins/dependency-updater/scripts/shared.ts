@@ -1,0 +1,594 @@
+/**
+ * Shared helpers for the dependency-updater scripts: running `git` and `gh`, the hidden
+ * marker that carries the state of a pull request, and the session file through which the
+ * scripts and the skills hand work to each other.
+ *
+ * Nothing is remembered between runs except on GitHub: what a pull request of this plugin
+ * holds is read back from the marker in its description, and what was tried on it from the
+ * markers in its comments.
+ */
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
+
+/** One update of one dependency in one file, as Renovate reports it. */
+export type Update = {
+  manager: string;
+  datasource: string;
+  packageFile: string;
+  depName: string;
+  currentValue: string | null;
+  currentDigest: string | null;
+  newValue: string | null;
+  newVersion: string | null;
+  newDigest: string | null;
+  /** `major`, `minor`, `patch`, `digest`, `pin`, `pinDigest` and the other types Renovate knows. */
+  updateType: string;
+  sourceUrl: string | null;
+};
+
+/**
+ * `group` holds the updates Renovate puts on one branch. `isolated` holds one dependency
+ * that broke the checks of a group, together with the changes that make it pass.
+ */
+export type PullRequestKind = 'group' | 'isolated';
+
+/** What the marker in the description of a pull request records. */
+export type Marker = {
+  version: 1;
+  kind: PullRequestKind;
+  branch: string;
+  title: string;
+  labels: string[];
+  automerge: boolean;
+  updates: Update[];
+  /** The commit this plugin pushed last. A head that differs means someone else pushed. */
+  head: string;
+};
+
+export type ActionStatus = 'pending' | 'prepared' | 'failed';
+
+type ActionBase = {
+  id: string;
+  status: ActionStatus;
+  /** Why the action failed, or why it is there, for the person who reads the result. */
+  note: string | null;
+};
+
+/** Create a pull request, or rebuild the branch of one, from the base branch. */
+export type OpenAction = ActionBase & {
+  type: 'open';
+  kind: PullRequestKind;
+  branch: string;
+  title: string;
+  labels: string[];
+  automerge: boolean;
+  updates: Update[];
+  /** The pull request whose branch is rebuilt, or null to create one. */
+  pullRequest: number | null;
+  /**
+   * The message of the commit that follows the update: set by work.ts when it found changes
+   * for one, and by plan.ts when it rebuilds an isolated pull request that had such a commit.
+   */
+  fixMessage: string | null;
+};
+
+/** Add a commit to the branch of an isolated pull request. */
+export type FixAction = ActionBase & {
+  type: 'fix';
+  pullRequest: number;
+  branch: string;
+  /** The head the fix was written on. The fix is not pushed onto another one. */
+  head: string;
+  fixMessage: string | null;
+};
+
+/** Move the commits of a pull request onto the base branch, without changing them. */
+export type RebaseAction = ActionBase & {
+  type: 'rebase';
+  pullRequest: number;
+  branch: string;
+  head: string;
+};
+
+export type CloseAction = ActionBase & {
+  type: 'close';
+  pullRequest: number;
+  branch: string;
+  reason: string;
+};
+
+export type RerunAction = ActionBase & {
+  type: 'rerun';
+  pullRequest: number;
+  runs: number[];
+};
+
+/** Hand a pull request over to a person, with what was found. */
+export type CommentAction = ActionBase & {
+  type: 'comment';
+  pullRequest: number;
+};
+
+export type Action = OpenAction | FixAction | RebaseAction | CloseAction | RerunAction | CommentAction;
+
+export type FailingCheck = {
+  name: string;
+  conclusion: string;
+  url: string | null;
+  /** The workflow run the check belongs to, or null when it is not one of GitHub Actions. */
+  run: number | null;
+  /** The file the log of the failed steps was saved to, or null when it could not be read. */
+  logFile: string | null;
+};
+
+export type SessionPullRequest = {
+  number: number;
+  url: string;
+  head: string;
+  marker: Marker;
+  failingChecks: FailingCheck[];
+  /** How many fixes were pushed to the pull request so far. */
+  fixAttempts: number;
+  /** Whether the failed jobs of this head were already run a second time. */
+  rerunDone: boolean;
+};
+
+export type Session = {
+  tool: 'dependency-updater';
+  version: 1;
+  kind: 'update' | 'fix';
+  /**
+   * Who publishes the result: `skill` when the skill runs publish.ts itself, `caller` when
+   * something else does, such as a later job that holds the token to write with.
+   */
+  publish: 'skill' | 'caller';
+  /** `owner/name`, which publish.ts compares with the repository it is run in. */
+  repository: string;
+  /**
+   * The account whose pull requests the session took for this plugin's own. publish.ts
+   * compares it with the account it writes as: a session that was planned around the pull
+   * requests of another account knows nothing of the ones this plugin has.
+   */
+  author: string;
+  baseRef: string;
+  baseSha: string;
+  /**
+   * The version of Renovate the session began with. The latest one is run unless one is
+   * named, and a release in the middle of a session must not change what an update is
+   * checked against.
+   */
+  renovateVersion: string;
+  /** The keys of every update Renovate found on the base branch, which work.ts compares with. */
+  baseline: string[];
+  /** The pull request a `fix` session is about. */
+  pullRequest: SessionPullRequest | null;
+  actions: Action[];
+};
+
+/** The start of the name of the temporary directory that holds a session. */
+export const SESSION_DIRECTORY_PREFIX = 'dependency-updater-';
+
+const SESSION_FILE_NAME = 'session.json';
+
+/** The name of the file that keeps what the script that started the session printed. */
+const SUMMARY_FILE_NAME = 'summary.json';
+
+/** The name of the file in the directory of a session where stop-hook.ts counts the stops it blocked. */
+export const STOP_BLOCKS_FILE_NAME = 'stop-blocks';
+
+/** The start of the line publish.ts prints when it is done, which stop-hook.ts looks for. */
+export const PUBLISHED_LINE_PREFIX = 'Published: ';
+
+/**
+ * The markers of the comments this plugin leaves, by which later runs tell what was tried.
+ * A rerun and a hand-over name the commit they were about: a branch that was rebuilt since
+ * has checks that were never run a second time, and holds updates nobody was asked to
+ * look at.
+ */
+export const COMMENT_MARKERS = {
+  fix: '<!-- dependency-updater:attempt:fix -->',
+  isolate: '<!-- dependency-updater:attempt:isolate -->',
+  handOver: (head: string): string => `<!-- dependency-updater:hand-over ${head} -->`,
+  rerun: (head: string): string => `<!-- dependency-updater:attempt:rerun ${head} -->`,
+} as const;
+
+/** How many times a fix is tried on one isolated pull request before it is handed to a person. */
+export const MAX_FIX_ATTEMPTS = 2;
+
+const MARKER = /<!-- dependency-updater:state:v1:([A-Za-z0-9+/=]+) -->/;
+
+/** The ids work.ts and decide.ts hand out. One of another form would name files outside the session. */
+const ACTION_ID = /^a\d+$/;
+
+export const isRecord = (value: unknown): value is Record<string, unknown> => {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+};
+
+const isNullableString = (value: unknown): value is string | null => {
+  return typeof value === 'string' || value === null;
+};
+
+export const isUpdate = (value: unknown): value is Update => {
+  return isRecord(value)
+    && typeof value['manager'] === 'string'
+    && typeof value['datasource'] === 'string'
+    && typeof value['packageFile'] === 'string'
+    && typeof value['depName'] === 'string'
+    && typeof value['updateType'] === 'string'
+    && isNullableString(value['currentValue'])
+    && isNullableString(value['currentDigest'])
+    && isNullableString(value['newValue'])
+    && isNullableString(value['newVersion'])
+    && isNullableString(value['newDigest'])
+    && isNullableString(value['sourceUrl']);
+};
+
+const isMarker = (value: unknown): value is Marker => {
+  return isRecord(value)
+    && value['version'] === 1
+    && (value['kind'] === 'group' || value['kind'] === 'isolated')
+    && typeof value['branch'] === 'string'
+    && typeof value['title'] === 'string'
+    && typeof value['automerge'] === 'boolean'
+    && typeof value['head'] === 'string'
+    && Array.isArray(value['labels'])
+    && value['labels'].every((label) => typeof label === 'string')
+    && Array.isArray(value['updates'])
+    && value['updates'].every((update) => isUpdate(update));
+};
+
+/**
+ * Writes the marker as an HTML comment. The state is compressed, because the description of
+ * a pull request has a size limit and a group can hold many updates, and encoded, so that
+ * nothing in it can end the comment early.
+ */
+export const encodeMarker = (marker: Marker): string => {
+  const encoded = deflateRawSync(Buffer.from(JSON.stringify(marker), 'utf8')).toString('base64');
+  return `<!-- dependency-updater:state:v1:${encoded} -->`;
+};
+
+/**
+ * Reads the marker from the description of a pull request, or null when it has none: the
+ * pull request is not one of this plugin, or its description was rewritten.
+ */
+export const decodeMarker = (body: string): Marker | null => {
+  const encoded = MARKER.exec(body)?.[1];
+  if (encoded === undefined) {
+    return null;
+  }
+  try {
+    const value: unknown = JSON.parse(inflateRawSync(Buffer.from(encoded, 'base64')).toString('utf8'));
+    return isMarker(value) ? value : null;
+  } catch {
+    // A marker that was cut off or edited says nothing that can be relied on.
+    return null;
+  }
+};
+
+/** Puts the marker into a description: in place of the one it has, or at its end. */
+export const withMarker = (body: string, marker: Marker): string => {
+  const encoded = encodeMarker(marker);
+  return MARKER.test(body) ? body.replace(MARKER, encoded) : `${body.trimEnd()}\n\n${encoded}\n`;
+};
+
+/** Identifies an update: the same dependency in the same file, going to the same version. */
+export const updateKey = (update: Update): string => {
+  return [
+    update.manager,
+    update.packageFile,
+    update.depName,
+    update.newValue ?? '',
+    update.newVersion ?? '',
+    update.newDigest ?? '',
+  ].join('|');
+};
+
+/** Identifies a dependency wherever it is used, which is the unit that is isolated. */
+export const dependencyKey = (update: Update): string => {
+  return `${update.datasource}|${update.depName}`;
+};
+
+/** Identifies the version a dependency is updated to, wherever it is used. */
+export const targetKey = (update: Update): string => {
+  return [dependencyKey(update), update.newValue ?? '', update.newVersion ?? '', update.newDigest ?? ''].join('|');
+};
+
+/**
+ * Whether an update is one of a digest: a commit an action is pinned to, or the digest
+ * behind the tag of an image. Renovate also reports a `newDigest` for other updates, such
+ * as the checksum of an npm package, which is written nowhere but in the lock file.
+ */
+const isDigestUpdate = (update: Update): boolean => {
+  return update.updateType === 'digest' || update.updateType === 'pinDigest' || update.currentDigest !== null;
+};
+
+/**
+ * Whether applying an update changes the file the dependency is declared in. One that only
+ * moves the locked version, within the range that is declared, leaves that file alone.
+ */
+export const rewritesDeclaration = (update: Update): boolean => {
+  return update.newValue !== update.currentValue || (isDigestUpdate(update) && update.newDigest !== update.currentDigest);
+};
+
+export const slug = (text: string): string => {
+  return text.toLowerCase().replaceAll(/[^a-z0-9.]+/g, '-').replaceAll(/^[-.]+|[-.]+$/g, '');
+};
+
+/** The version an update leads to, the way it is written in a title: `v1.2.3`, or a short digest. */
+export const displayTarget = (update: Update): string => {
+  const version = update.newVersion ?? update.newValue;
+  if (version !== null && update.updateType !== 'digest' && update.updateType !== 'pinDigest') {
+    return /^\d/.test(version) ? `v${version}` : version;
+  }
+  return (update.newDigest ?? version ?? '').replace(/^sha\d+:/, '').slice(0, 7);
+};
+
+export type RunResult = {
+  status: number;
+  stdout: string;
+  stderr: string;
+};
+
+type RunOptions = {
+  cwd?: string | undefined;
+  input?: string | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
+};
+
+/**
+ * Runs a command and returns what it printed, whether or not it succeeded. When the command
+ * could not be started there is no output at all, only the error.
+ */
+export const run = (command: string, args: string[], options: RunOptions = {}): RunResult => {
+  const result = spawnSync(command, args, {
+    cwd: options.cwd,
+    env: options.env ?? process.env,
+    input: options.input ?? '',
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  return {
+    status: result.status ?? 1,
+    stdout: result.stdout ?? '',
+    stderr: `${result.stderr ?? ''}${result.error?.message ?? ''}`,
+  };
+};
+
+const checked = (command: string, args: string[], options: RunOptions): string => {
+  const result = run(command, args, options);
+  if (result.status !== 0) {
+    throw new Error(`${command} ${args.join(' ')} failed:\n${result.stderr.trim()}`);
+  }
+  return result.stdout;
+};
+
+export const git = (args: string[], cwd?: string): string => {
+  return checked('git', args, { cwd }).trim();
+};
+
+/** Like `git`, but with the output as it is: a patch must keep its last line break. */
+export const gitRaw = (args: string[], cwd?: string): string => {
+  return checked('git', args, { cwd });
+};
+
+export const gh = (args: string[], input?: string): string => {
+  return checked('gh', args, { input }).trim();
+};
+
+export const ghJson = <T>(args: string[]): T => {
+  return JSON.parse(gh(args)) as T;
+};
+
+/** `owner/name` of the repository of the current directory, and its default branch. */
+export const currentRepository = (): { name: string; defaultBranch: string } => {
+  const repository = ghJson<{ nameWithOwner: string; defaultBranchRef: { name: string } | null }>(
+    ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef'],
+  );
+  return { name: repository.nameWithOwner, defaultBranch: repository.defaultBranchRef?.name ?? 'main' };
+};
+
+/** Who opened a pull request, as `gh` reports it, or null when the account is gone. */
+export type Author = { login: string } | null;
+
+/**
+ * The name of an account the way GitHub names whoever a token acts as, which is `<slug>[bot]`
+ * for an App. `gh` reports an App that opened a pull request as `app/<slug>`. In lower case:
+ * GitHub does not tell the cases of a name apart.
+ */
+export const accountName = (login: string): string => {
+  const name = login.trim().toLowerCase();
+  return name.startsWith('app/') ? `${name.slice('app/'.length)}[bot]` : name;
+};
+
+/** What the name of an account looks like. Anything else, such as a slug that was left empty, names nobody. */
+const ACCOUNT = /^[a-z0-9][a-z0-9_-]*(?:\[bot\])?$/;
+
+const assertAccount = (name: string, source: string): string => {
+  if (!ACCOUNT.test(name)) {
+    throw new Error(`"${name}", which ${source}, is not the name of an account. An App is named as its slug followed by [bot].`);
+  }
+  return name;
+};
+
+/** Who opened a pull request, for a message. */
+const authorName = (author: Author): string => {
+  return author === null || author.login === '' ? 'an account that is gone' : accountName(author.login);
+};
+
+/** Whether an account opened a pull request. The account is named as `accountName` writes it. */
+export const isOpenedBy = (pullRequest: { author: Author }, account: string): boolean => {
+  const login = pullRequest.author?.login ?? '';
+  return ACCOUNT.test(account) && login !== '' && accountName(login) === account;
+};
+
+/**
+ * The comments on a pull request that an account wrote. What was tried on a pull request is
+ * read from markers in comments, and anyone who may comment can write one of those too.
+ * Read through the API for issues, which names an App the way its token is named.
+ */
+export const commentsBy = (number: number, account: string): string[] => {
+  const lines = gh(['api', '--paginate', `repos/{owner}/{repo}/issues/${number}/comments`, '--jq', '.[] | [.user.login, .body] | @json']);
+  return lines.split('\n').filter((line) => line !== '').flatMap((line) => {
+    const [login, body] = JSON.parse(line) as [string | null, string | null];
+    return login !== null && body !== null && accountName(login) === account ? [body] : [];
+  });
+};
+
+/** The account the token of this run acts as, which is the one that opens what it publishes. */
+export const tokenAccount = (): string => {
+  const login = gh(['api', 'graphql', '-f', 'query=query { viewer { login } }', '--jq', '.data.viewer.login']);
+  if (login === '') {
+    throw new Error('GitHub did not say which account the token acts as.');
+  }
+  return assertAccount(accountName(login), 'GitHub names as the account of the token');
+};
+
+/** The variable that names the account that publishes, for a run that reads with another token. */
+const AUTHOR_VARIABLE = 'DEPENDENCY_UPDATER_AUTHOR';
+
+/**
+ * The account whose pull requests a script that only reads takes for this plugin's own. A
+ * marker in a description is text that others can write, so a pull request is only one of
+ * this plugin when the account that publishes opened it. That is the account of the token,
+ * unless the session is published by a job with another one, which the variable then names.
+ * publish.ts does not read the variable: it goes by its own token alone.
+ */
+export const publishingAccount = (): string => {
+  const named = (process.env[AUTHOR_VARIABLE] ?? '').trim();
+  return named === '' ? tokenAccount() : assertAccount(accountName(named), `${AUTHOR_VARIABLE} holds`);
+};
+
+/**
+ * What is said of a pull request that carries a marker and was opened by another account,
+ * to follow what names the pull request. It is also what a run reports of every pull
+ * request of this plugin when it was not told which account publishes.
+ */
+export const strangerNote = (author: Author, account: string): string => {
+  return `carries the marker of this plugin, but was opened by ${authorName(author)} and not by ${account}, so it is not taken for one of this plugin. `
+    + `When ${account} is not the account that publishes, name the one that does in ${AUTHOR_VARIABLE}.`;
+};
+
+/**
+ * The pull requests of this repository that a number, a URL or a branch names. A branch is
+ * looked up among the open ones into the base branch, of which there is one at most:
+ * anyone who may open a pull request can open another from the same branch into another
+ * one, and write into it what they like. A number or a URL names one whatever it goes into,
+ * and the caller decides whether that is the branch it expects.
+ */
+export const namedPullRequests = (value: string, base: string): { number: number; url: string; baseRefName: string }[] => {
+  type Found = { number: number; url: string; baseRefName: string; isCrossRepository: boolean };
+  const fields = 'number,url,baseRefName,isCrossRepository';
+  // It is passed to gh, which would read a value that starts with a dash as an option.
+  if (value === '' || value.startsWith('-')) {
+    throw new Error(`"${value}" does not name a pull request.`);
+  }
+  const candidates = /^\d+$/.test(value) || /^https?:\/\//.test(value)
+    ? [ghJson<Found>(['pr', 'view', value, '--json', fields])]
+    : ghJson<Found[]>(['pr', 'list', '--head', value, '--base', base, '--state', 'open', '--limit', '30', '--json', fields]);
+  return candidates.filter((candidate) => !candidate.isCrossRepository);
+};
+
+const sessionFile = (directory: string): string => {
+  return path.join(directory, SESSION_FILE_NAME);
+};
+
+export const readSession = (directory: string): Session => {
+  const value: unknown = JSON.parse(readFileSync(sessionFile(directory), 'utf8'));
+  if (!isRecord(value) || value['tool'] !== 'dependency-updater' || value['version'] !== 1 || !Array.isArray(value['actions'])) {
+    throw new Error(`${sessionFile(directory)} is not a session of dependency-updater.`);
+  }
+  for (const action of value['actions']) {
+    if (!isRecord(action) || typeof action['id'] !== 'string' || !ACTION_ID.test(action['id'])) {
+      throw new Error(`${sessionFile(directory)} holds an action without a valid id.`);
+    }
+  }
+  return value as Session;
+};
+
+export const writeSession = (directory: string, session: Session): void => {
+  writeFileSync(sessionFile(directory), `${JSON.stringify(session, null, 2)}\n`);
+};
+
+/**
+ * Prints what the script that starts a session found, and keeps it in the directory of the
+ * session when there is one: a skill that is handed a session started before it ran reads
+ * the same text from there.
+ */
+export const printSummary = (directory: string | null, summary: Record<string, unknown>): void => {
+  const text = `${JSON.stringify(summary, null, 2)}\n`;
+  if (directory !== null) {
+    writeFileSync(path.join(directory, SUMMARY_FILE_NAME), text);
+  }
+  process.stdout.write(text);
+};
+
+/** Prints the summary of a session that was started before, as the script that started it did. */
+export const reprintSummary = (directory: string, kind: Session['kind']): void => {
+  const session = readSession(directory);
+  if (session.kind !== kind) {
+    throw new Error(`${sessionFile(directory)} is a session of kind "${session.kind}", which this script did not start.`);
+  }
+  process.stdout.write(readFileSync(path.join(directory, SUMMARY_FILE_NAME), 'utf8'));
+};
+
+/**
+ * Hands a value to the steps that follow in a job of GitHub Actions, which is how a workflow
+ * tells whether there is anything left for Claude to do. Does nothing anywhere else.
+ */
+export const setOutput = (name: string, value: string): void => {
+  const file = process.env['GITHUB_OUTPUT'];
+  if (file !== undefined && file !== '') {
+    appendFileSync(file, `${name}=${value}\n`);
+  }
+};
+
+export const isDirectory = (target: string): boolean => {
+  // Not followed when it is a link: the scripts write into the directory.
+  return lstatSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
+};
+
+export const findAction = (session: Session, id: string): Action => {
+  const action = session.actions.find((candidate) => candidate.id === id);
+  if (action === undefined) {
+    throw new Error(`The session has no action ${id}. Its actions: ${session.actions.map((candidate) => candidate.id).join(', ') || 'none'}.`);
+  }
+  return action;
+};
+
+/** The id of the action that comes after the ones there are. */
+export const nextActionId = (actions: Action[]): string => {
+  return `a${actions.length + 1}`;
+};
+
+/** The files of an action in the directory of a session. */
+export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; carried: string; notes: string; worktree: string } => {
+  return {
+    patch: path.join(directory, `${id}.patch`),
+    fixPatch: path.join(directory, `${id}.fix.patch`),
+    // What an isolated pull request holds besides its update, to put back when it is rebuilt.
+    carried: path.join(directory, `${id}.carried.patch`),
+    notes: path.join(directory, `${id}.notes.md`),
+    worktree: path.join(directory, 'worktrees', id),
+  };
+};
+
+/** The words before the subject of a title that follows Conventional Commits, such as `deps: `. */
+export const semanticPrefix = (title: string): string => {
+  return /^[a-z]+(?:\([^)]*\))?!?: /.exec(title)?.[0] ?? '';
+};
+
+/** The subject of a commit with the prefix of a title, unless it has one of its own. */
+export const withSemanticPrefix = (subject: string, title: string): string => {
+  return semanticPrefix(subject) === '' ? `${semanticPrefix(title)}${subject}` : subject;
+};
+
+/** The part of the name of a branch that the branches of the repository share, such as `deps/`, or nothing. */
+export const branchPrefix = (branch: string): string => {
+  return branch.slice(0, branch.indexOf('/') + 1);
+};
+
+export const errorMessage = (error: unknown): string => {
+  return error instanceof Error ? error.message : String(error);
+};

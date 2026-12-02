@@ -11,6 +11,10 @@
       "source": "./plugins/commit-hook"
     },
     {
+      "name": "dependency-updater",
+      "source": "./plugins/dependency-updater"
+    },
+    {
       "name": "diagram-writer",
       "source": "./plugins/diagram-writer"
     },

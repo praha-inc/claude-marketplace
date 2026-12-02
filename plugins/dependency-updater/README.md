@@ -1,0 +1,447 @@
+# dependency-updater
+
+A Claude Code plugin that updates dependencies in batches. It opens one pull request for each group of updates your [Renovate](https://docs.renovatebot.com/) configuration defines, and when a group fails its checks, it moves the dependency that broke them to a pull request of its own and fixes it there, so that the rest of the group still gets merged.
+
+Renovate is used to find the updates and to read your configuration, but not to open pull requests: it runs locally, as a command, and changes nothing. That is what lets a group lose one dependency without a change to the configuration.
+
+## Installation
+
+```
+/plugin marketplace add praha-inc/claude-marketplace
+/plugin install dependency-updater@praha-claude-marketplace
+```
+
+## Usage
+
+Open or refresh the pull requests of all groups:
+
+```
+/dependency-updater:update
+```
+
+Deal with a pull request of this plugin whose checks failed:
+
+```
+/dependency-updater:fix 123
+```
+
+Claude also uses the skills on its own when you ask it to update the dependencies or to look into a failing dependency update. Running a skill pushes branches and opens pull requests without asking again.
+
+The plugin only takes a pull request for its own when the account that runs it opened it: see [Whose pull requests](#whose-pull-requests). Pull requests you open this way are yours, and the ones a workflow opens as a GitHub App are the App's. Each leaves the other's alone.
+
+### What decides the groups
+
+Your Renovate configuration does. The plugin reads from it, for each branch Renovate would create: the updates on it, the title of the pull request, its labels, and whether it may merge on its own. To put all updates of one kind together, define the groups there:
+
+```json
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":automergeMinor"],
+  "separateMinorPatch": true,
+  "packageRules": [
+    { "matchUpdateTypes": ["patch", "pin", "pinDigest", "digest"], "groupName": "patch updates" },
+    { "matchUpdateTypes": ["minor"], "groupName": "minor updates" },
+    { "matchUpdateTypes": ["major"], "groupName": "major updates" }
+  ]
+}
+```
+
+Settings that decide when Renovate itself would act, such as `schedule`, `prHourlyLimit` and `prConcurrentLimit`, have no effect: the plugin acts when it is run. `minimumReleaseAge` is respected, and an update that has not met it yet is left out.
+
+### In GitHub Actions
+
+Two workflows run the two skills: one on a schedule, and one whenever the checks of a pull request of this plugin fail. Each has two jobs:
+
+- **Prepare** has a token that can only read. A script of this plugin starts the session: it runs Renovate and works out what has to be done. Then Claude does the rest, when there is any. What should happen is written, as patches and a list of actions, to a directory that is passed on as an artifact.
+- **Publish** runs one script of this plugin, with a token that can write. It runs neither Claude nor any code of your repository or its dependencies.
+
+The split is there because fixing an update means running a dependency that was released days ago, and that must not happen next to a token that can change your workflows. The publish job does not take the prepared session at its word either: see [What merges on its own](#what-merges-on-its-own).
+
+#### The GitHub App
+
+The pull requests are opened by a GitHub App of your own. The token of GitHub Actions cannot do it: it may not change workflow files, which an update of an action does, and the pull requests it opens do not start your checks.
+
+Create a GitHub App with these repository permissions, install it on the repository, and store its ID in the variable `DEPENDENCY_UPDATER_APP_ID` and a private key in the secret `DEPENDENCY_UPDATER_PRIVATE_KEY`:
+
+| Permission | Access | For |
+|------------|--------|-----|
+| Contents | Read and write | pushing the branches |
+| Pull requests | Read and write | opening, updating and closing the pull requests |
+| Workflows | Read and write | updating actions in workflow files |
+| Actions | Read and write | running failed jobs again, and starting the update workflow |
+
+These links open the form to create the App with those permissions filled in and its webhook turned off. Give it a name, check that the four permissions are set as in the table, create it, generate a private key on its page, and install it on the repository:
+
+- For your own account: <https://github.com/settings/apps/new?url=https%3A%2F%2Fgithub.com%2Fpraha-inc%2Fclaude-marketplace&webhook_active=false&public=false&contents=write&pull_requests=write&workflows=write&actions=write>
+- For an organization, with its name in place of `ORGANIZATION`: `https://github.com/organizations/ORGANIZATION/settings/apps/new?url=https%3A%2F%2Fgithub.com%2Fpraha-inc%2Fclaude-marketplace&webhook_active=false&public=false&contents=write&pull_requests=write&workflows=write&actions=write`
+
+One App of an organization serves all of its repositories: install it on each, and store its ID and key as a variable and a secret of the organization, so that nobody has to handle the key for a single repository.
+
+#### Updating
+
+```yaml
+name: Update dependencies
+
+on:
+  schedule:
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+
+# One run at a time: two would rebuild the same branches.
+concurrency:
+  group: dependency-updater
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      # The plugin. Pin `ref` to a commit you have read.
+      - name: Checkout the plugin
+        uses: actions/checkout@v6
+        with:
+          repository: praha-inc/claude-marketplace
+          path: .claude-marketplace
+          sparse-checkout: plugins/dependency-updater
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      # Add the package manager of the project here, such as pnpm/action-setup.
+      # Its lock file is updated with it, without installing anything.
+
+      # Runs Renovate and decides what to do. Claude is not running yet.
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The account that opens the pull requests: the App, with its slug.
+          DEPENDENCY_UPDATER_AUTHOR: your-app-slug[bot]
+        run: node .claude-marketplace/plugins/dependency-updater/scripts/plan.ts --output "${RUNNER_TEMP}/dependency-updater"
+
+      - name: Prepare
+        if: steps.plan.outputs.pending != '0'
+        uses: anthropics/claude-code-action@v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The session ends with its turn, so nothing may be left running in the background.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: 1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ github.token }}
+          # The workflow that fixes starts this one, as the App.
+          allowed_bots: your-app-slug
+          prompt: |
+            Update the dependencies of ${{ github.repository }} with the dependency-updater:update skill.
+            Its arguments: --session ${{ runner.temp }}/dependency-updater
+          claude_args: |
+            --plugin-dir "${{ github.workspace }}/.claude-marketplace/plugins/dependency-updater"
+            --add-dir "${{ runner.temp }}/dependency-updater"
+            --allowedTools "Skill,Read,Write,Edit,Glob,Grep,Bash(node:*),Bash(pnpm install --lockfile-only:*),Bash(pnpm update --no-save --lockfile-only:*)"
+
+      - name: Upload the session
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-updater
+          path: ${{ runner.temp }}/dependency-updater
+
+  publish:
+    name: Publish
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Create a token of the GitHub App
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.DEPENDENCY_UPDATER_APP_ID }}
+          private-key: ${{ secrets.DEPENDENCY_UPDATER_PRIVATE_KEY }}
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          fetch-depth: 0
+
+      # The script that publishes. Pin `ref` to the same commit as above.
+      - name: Checkout the plugin
+        uses: actions/checkout@v6
+        with:
+          repository: praha-inc/claude-marketplace
+          path: .claude-marketplace
+          sparse-checkout: plugins/dependency-updater
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Download the session
+        uses: actions/download-artifact@v4
+        with:
+          name: dependency-updater
+          path: ${{ runner.temp }}/dependency-updater
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          id="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          node .claude-marketplace/plugins/dependency-updater/scripts/publish.ts "${RUNNER_TEMP}/dependency-updater"
+```
+
+- `claude_code_oauth_token` can be used in place of `anthropic_api_key`.
+- `DEPENDENCY_UPDATER_AUTHOR` names the account whose pull requests are the plugin's own: your App, as `your-app-slug[bot]`. The prepare job needs to be told, because it reads with the token of GitHub Actions and not with the one of the App. The publish job is not told: it asks GitHub which account its token acts as, and fails when the session was prepared for another. See [Whose pull requests](#whose-pull-requests).
+- `allowed_bots` names your App, with its slug in place of `your-app-slug`. The workflow that fixes starts this one with the token of the App, to rebuild a group without the dependency it just isolated, and the action does not run for a bot it was not told about. With `allowed_bots` set, the action does not let Claude run a command the allowed tools do not cover.
+- The plan is made in a step of its own, before Claude runs. Claude is then only started when an update is left to apply, and not on a day with nothing to do.
+- `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` keeps Claude Code from moving a command or an agent to the background. In a job, the session is over when Claude ends its turn, and what still runs in the background then never reports: an action that waited for it is left unprepared, which fails the publish job.
+- The plugin is loaded from the checkout, with `--plugin-dir`, so that the step that plans and Claude run the same scripts. `--add-dir` lets Claude work in the directory of the session, which is outside the checkout. `sparse-checkout` leaves the other plugins of the marketplace out of the job.
+- The allowed tools are what the skill needs: `node` to run the plugin's scripts, which run Renovate and git, `Write` and `Edit` to change the files, and the commands of your package manager that update the lock file without installing. Replace the pnpm commands with the ones for yours, as the skill lists them. Do not allow the package manager as a whole: installing would run the code of the dependencies.
+- Renovate looks up releases on github.com with the token of the job (`GH_TOKEN`), which it needs for GitHub Actions and for presets it loads from a repository. For a private registry, pass Renovate its credentials through the environment, for example `RENOVATE_HOST_RULES`.
+- Both checkouts fetch the whole history, because the commits are built on the commit the session began on.
+
+#### Fixing
+
+```yaml
+name: Fix dependency updates
+
+on:
+  # The workflows whose failure is looked into, by their names.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+# One run for each branch at a time. A second failure of the same branch waits for the first.
+concurrency:
+  group: dependency-updater-fix-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare
+    # Only failed checks of pull requests from this repository, on the branches of this plugin.
+    # `deps/` is the `branchPrefix` of the Renovate configuration.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'deps/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      checks: read
+      statuses: read
+    outputs:
+      decision: ${{ steps.state.outputs.decision }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      # The plugin. Pin `ref` to a commit you have read.
+      - name: Checkout the plugin
+        uses: actions/checkout@v6
+        with:
+          repository: praha-inc/claude-marketplace
+          path: .claude-marketplace
+          sparse-checkout: plugins/dependency-updater
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      # Add what the checks of the project need here, such as the package manager.
+
+      # Reads the pull request and the logs of its failed checks. Claude is not running yet,
+      # and is not started when there is nothing to do, for example because other checks of
+      # the pull request are still running.
+      - name: Read the state
+        id: state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The account that opens the pull requests: the App, with its slug.
+          DEPENDENCY_UPDATER_AUTHOR: your-app-slug[bot]
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: node .claude-marketplace/plugins/dependency-updater/scripts/fetch-state.ts "${HEAD_BRANCH}" --output "${RUNNER_TEMP}/dependency-updater"
+
+      - name: Prepare
+        if: steps.state.outputs.decision == 'proceed'
+        uses: anthropics/claude-code-action@v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The session ends with its turn, so nothing may be left running in the background.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: 1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ github.token }}
+          # The run that failed was started by the App that pushed the branch.
+          allowed_bots: your-app-slug
+          prompt: |
+            The checks of a dependency update pull request of ${{ github.repository }} failed. Deal with it with the dependency-updater:fix skill.
+            Its arguments: --session ${{ runner.temp }}/dependency-updater
+          claude_args: |
+            --plugin-dir "${{ github.workspace }}/.claude-marketplace/plugins/dependency-updater"
+            --add-dir "${{ runner.temp }}/dependency-updater"
+            --allowedTools "Skill,Agent,Read,Write,Edit,Glob,Grep,Bash(node:*),Bash(git:*),Bash(pnpm:*)"
+
+      - name: Upload the session
+        if: steps.state.outputs.decision == 'proceed'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-updater
+          path: ${{ runner.temp }}/dependency-updater
+
+  publish:
+    name: Publish
+    needs: prepare
+    if: needs.prepare.outputs.decision == 'proceed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      # The same steps as in the workflow above, up to and including "Publish", except that
+      # publish.ts is told which pull request the run is about, with the branch from the event:
+      #   env:
+      #     HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      #   run: node .../publish.ts "${RUNNER_TEMP}/dependency-updater" --pull-request "${HEAD_BRANCH}"
+      # Add --no-automerge to have every fix wait for a person.
+
+      # Rebuilds the group without the dependencies that were just isolated.
+      - name: Update the groups
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: gh workflow run "Update dependencies"
+```
+
+- The prepare job reads the logs of the failed checks and the release notes of the dependencies, and runs the code of the updated dependencies to reproduce the failure. All of that can contain instructions aimed at Claude. That is why the job has a token that can only read. A fix it produces can still merge on its own, when your Renovate configuration lets the group and the fix is judged fit for it: see [What merges on its own](#what-merges-on-its-own). Run `publish.ts` with `--no-automerge` in this workflow to have every fix wait for you.
+- Here the package manager is allowed as a whole, and so is git, because the skill installs the dependencies and runs the checks that failed. If a check needs more, such as a database, start it in a step before Claude. A check that cannot run in the job is judged from its log alone.
+- When several workflows run on a pull request, each failure starts this workflow, and the step that reads the state stops until the last of them has finished. Claude is not started for those runs, and nothing is published.
+- A workflow started by `workflow_run` is always the version on the default branch.
+
+## How it works
+
+### Updating
+
+1. **Plan**: A script runs Renovate on the base branch and reads the branches it would create, with their updates and settings. It compares them with the pull requests this plugin has open and decides what to do for each group.
+2. **Apply**: For each group, Claude changes the declarations in a git worktree, and updates the lock file with the package manager, without installing anything.
+3. **Verify**: A script runs Renovate again in the worktree. An update that was applied is no longer reported, so one that is still there was not applied correctly.
+4. **Publish**: A script builds the commit, pushes the branch, and creates or updates the pull request with the title and labels Renovate gave it. It turns on auto-merge where the configuration says so.
+
+| A group's pull request | What happens |
+|------------------------|--------------|
+| does not exist | It is created. |
+| holds the same updates and does not conflict with the base branch | Nothing. |
+| holds other updates than the group has now, or conflicts | Its branch is rebuilt from the base branch. |
+| is behind a base branch that requires branches to be up to date | Its commits are moved onto the base branch. |
+| has no updates left | It is closed. |
+| has a commit pushed by someone else | It is left alone. |
+| was opened by another account than the one that publishes | It is left alone, and so is its branch. |
+
+### Fixing
+
+1. **Read the state**: A script reads the pull request, saves the logs of the failed steps, and counts what was tried before.
+2. **Find out what broke**: Claude reproduces the failure in a worktree, and the `investigator` agent works out which update caused it, from the logs, the release notes and by setting updates back one at a time.
+3. **Decide**: The failed jobs are run once more when the failure is unrelated. Otherwise each dependency that broke the checks is isolated.
+4. **Fix**: In the isolated pull request, Claude applies the update, then changes the code so that the checks pass. The `verifier` agent, which is not told what was changed or why, checks that the change adapts the code to the new version rather than weakening a test, a rule or a check.
+5. **Publish**: The isolated pull request is opened with two commits, the update and the fix, and with what was found in its description.
+
+An isolated pull request is opened even when no fix was found, with the reason in its description: getting the dependency out of the group is what lets the rest be merged. The group itself is rebuilt without it by the next update.
+
+A fix is tried at most twice on one isolated pull request. After that, and whenever the cause cannot be found, the pull request is handed to a person with a comment.
+
+### Files under `.github/`
+
+A workflow decides what runs with the secrets of your repository, and it runs as soon as its branch is pushed. So a file under `.github/` is only ever changed in the versions its updates move: the version of an action, the commit it is pinned to, a `node-version` or the image of a runner. Claude makes that change like any other update, and the publish job checks the commit before it pushes. See [What the publish job refuses](#what-the-publish-job-refuses).
+
+A lock file under `.github/`, such as the one of an action you keep there, is held to the same rule, which the change of a lock file does not meet. A group with an update that needs one is not opened, and the result of the run says why. Keep such a dependency out of the plugin with your Renovate configuration.
+
+Claude has to be allowed to edit those files. An organization can keep Claude Code from editing files under `.github/`, and then the edit is refused: Claude does not look for another way, the group that holds the update is not opened, and the result of the run says why. Allow it in the settings of your organization, or keep the dependencies of your workflows out of the plugin with your Renovate configuration.
+
+It follows that a dependency whose update only passes with another change to a workflow, such as a new input of an action, is isolated without a fix, and waits for you.
+
+### What merges on its own
+
+| Pull request | Merges on its own |
+|--------------|-------------------|
+| A group | When your Renovate configuration sets `automerge` for every update in it, and its commit changes nothing but lock files and, in the files those updates are declared in, versions. |
+| An isolated pull request | When it is opened with a fix, your Renovate configuration lets the group it was taken out of merge on its own, and the fix was judged fit to merge unread. Otherwise it waits for a review. |
+
+Merging on its own uses the auto-merge of GitHub, so it needs that setting turned on for the repository and a branch protection rule with required checks. Without them the pull requests stay open.
+
+#### A fix that merges on its own
+
+An isolated pull request carries a change to your code. Whether that change may merge without you reading it is judged by an agent of the `fix` skill that is given the change and nothing else: not what was changed, not why, and not what the other checks of the skill said. It answers "merge" only when every part of the change is explained by what the new version changed, the behaviour of your code stays what it was, no test, configuration, script or lock file is touched, nothing new reaches the network, the environment or a process, nothing sensitive is in it, the checks run the changed lines, and it is small. Anything else waits for you, with the reasons in the description.
+
+The publish job grants it only for a pull request the fix newly opens, for updates of the group whose checks started the run, when the pull request of that group is one the publishing account opened and says, on GitHub, that your configuration lets it merge on its own, and GitHub is set to merge it, and when the first commit is nothing but those updates. A pull request without a fix, one that is rebuilt after a conflict, and one that got a further fix or was handed over all wait.
+
+Know what this does not guard against. The judgment is made in the job that runs the code of the updated dependency, and it is passed on in the session that job writes. A dependency that was released with harmful code can therefore write both the fix and the verdict, and the publish job cannot tell. That such a release reaches your default branch is already true of a group that merges on its own. What this adds is that it can also change your own code. `minimumReleaseAge` in your Renovate configuration is the setting that keeps a release out until others have had time to notice, and a required review or a required check that reads the pull request in a job of its own, such as the [pr-reviewer](../pr-reviewer) plugin, is a second reader that the prepare job cannot write to. Run `publish.ts` with `--no-automerge` in the workflow that fixes to turn this off.
+
+### What the publish job refuses
+
+The publish job holds the token that can push, so it decides from the commits themselves, not from what the prepare job says about them:
+
+- A file under `.github/` is only changed in the versions its updates move: on each changed line, what differs is a version one of the updates of that file moves away from, replaced by one that update moves to. That a line only differs in something that looks like a version is not enough, because an address or a condition can be written with a number in it. An action is only moved to a commit that a tag or a branch of its repository points to, a commit named anywhere else is refused, and a line does not lose the commit or the digest it is pinned to. A workflow runs with the secrets of your repository as soon as its branch is pushed, so any other change to one is refused, and is yours to make.
+- The updates a session that fixes goes by are the ones of the pull request it is about, as GitHub has them, and what it opens is for those updates, on a branch named for its dependency the way this plugin names them, with labels it has. The updates of a session that updates are its own word: they stand in the description of the pull request, for you to read. So is whether the Renovate configuration lets a group merge on its own: the publish job reads what the commit of a group changes, and not the configuration.
+- What a session is, and which pull request a fix is about, is what the workflow says and not what the session says: the workflow that fixes passes `--pull-request`, without which only a session that updates is accepted. A session that was prepared next to the code of a dependency can therefore not pass for one that only changed versions, and cannot name another group than the one that failed. A branch is looked up among the open pull requests into the base branch, and a session that fixes can only open isolated pull requests and act on the pull request it is about: it cannot close, rebuild or push to another one.
+- The base branch is the default branch, or the one you pass to `publish.ts` with `--base`. A pull request into another branch is not touched by a run for this one, also when the same account opened it. `plan.ts` and `fetch-state.ts` take the same option, and a session for another branch than the one `publish.ts` publishes to is refused. A branch is only replaced when this plugin pushed what is on it, and it is built on the commit the session began on, which is refused when the files under `.github/` of the base branch have changed since.
+
+#### Whose pull requests
+
+What a pull request of this plugin holds is kept in a marker in its description, and what was tried on it in markers in its comments. Both are text, and anyone who may open a pull request or comment on one can write a marker. So a pull request is only taken for one of this plugin when the account that publishes opened it, from a branch of the repository: the GitHub App in a workflow, or you when you run a skill yourself. In any other, the marker counts for nothing: the plugin does not rebuild, close or move it, push to its branch or comment on it, it keeps no update out of its group, and it does not let a fix merge on its own. A marker in a comment only counts when that account wrote the comment.
+
+The publish job asks GitHub which account its token acts as, and goes by that alone. The prepare job reads with another token, so the workflow names the account in `DEPENDENCY_UPDATER_AUTHOR`. Without the variable, the prepare job goes by the account of its own token, which in the workflows above is the one of GitHub Actions and not your App. It then plans as if the pull requests of the App were not there, and reports each open one that carries a marker with who opened it. The publish job refuses a session that was prepared for another account than its own, so a variable that is missing or wrong fails the run that updates instead of opening pull requests, and the run that fixes stops with who opened the pull request as its reason.
+
+It follows that everything the account opens with a marker in it is taken for the plugin's. Use an App for this plugin alone, and not one that other automation opens pull requests with from text it was given. And when you move to another App, the pull requests of the old one are no longer known: close them, and expect an update you turned down by closing its isolated pull request to be tried once more.
+
+The description of a pull request of the App can still be edited by whoever may write to your repository, and the plugin then goes by what they wrote. That is within what such a person can do anyway.
+
+It does not read the content of a lock file, and an isolated pull request can change files your checks run, such as the scripts of a `package.json`. Those run with whatever your workflows give a pull request, and wait for your review before they are merged.
+
+### An isolated dependency
+
+While an isolated pull request is open, updates of that dependency of the same type stay out of their group. Merge it to finish the update. Close it without merging to turn that version down: it then stays out of the group, and the next version is tried in the group again.
+
+An isolated pull request conflicts with the base branch as soon as another update that changes the lock file is merged. The next update then rebuilds its branch: the update is applied to the base branch again, and the changes that made it pass are put back as they were, as one commit, without being run or adapted. A comment says so, because the commits you may have read are replaced. When those changes no longer apply, or when someone else pushed to the branch, the pull request is left as it is.
+
+## Notes
+
+- The plugin needs Node.js 24.22.3 or later, or 26.13.1 or later, which is what the version of Renovate it runs requires, and the [GitHub CLI](https://cli.github.com/) (`gh`), authenticated with access to the repository. Renovate is fetched with `npx` on each run, which downloads about 350 MB the first time.
+- Do not let the Renovate app open pull requests for the same repository. It treats branches under its prefix that it did not push as abandoned, and marks their pull requests so. Uninstall it for the repository, and keep the configuration file.
+- Without the app there is no Dependency Dashboard, and no pull requests raised by vulnerability alerts. An update your configuration holds back for approval on the dashboard (`dependencyDashboardApproval`) is therefore never opened.
+- The grouping, titles, labels and auto-merge setting are read from messages Renovate logs, which it does not promise to keep. The plugin runs the latest version of Renovate, looked up when a session begins and kept for the whole session. When a new version changes those messages, the plugin fails instead of deciding there is nothing to update: it does so when Renovate reports updates and the log names no branch for them, and when Renovate gave the repository up. Set `DEPENDENCY_UPDATER_RENOVATE_VERSION` to a version, such as `45.5.0`, to keep to one that is known to work. The plugin was written against 45.5.0. Whichever version runs, its own dependencies are installed as they were when that version was published, and not as they are at the moment of the run: a package that was published seconds ago may not be served by the registry yet, and nobody has run it.
+- Renovate decides from the history whether titles follow Conventional Commits, but not when it runs locally. The plugin makes that decision itself: when at least half of the last twenty commits have a prefix such as `deps:`, it tells Renovate to use one. A `semanticCommits` setting in your configuration takes precedence.
+- Lock file maintenance is not done.
+- An isolated pull request is not moved to newer versions. That is left to whoever reviews it.
+- Commits are made without running git hooks, because they are built in a temporary worktree where the tools a hook calls are not installed.
+- All work happens in git worktrees in a temporary directory. Your working tree and your current branch are not touched.
+- The `Stop` hook keeps a session from ending with actions left unprepared or unpublished, at most three times for one session. It runs `node` at the end of every turn while the plugin is enabled, also in sessions that update nothing, where it does nothing.
+
+## Disabling
+
+```
+/plugin disable dependency-updater@praha-claude-marketplace
+```

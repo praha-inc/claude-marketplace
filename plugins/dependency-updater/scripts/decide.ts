@@ -21,6 +21,7 @@ import path from 'node:path';
 
 import {
   actionFiles,
+  branchPrefix,
   dependencyKey,
   displayTarget,
   errorMessage,
@@ -51,7 +52,7 @@ const rerun = (session: Session, pullRequest: SessionPullRequest): Action[] => {
   if (pullRequest.rerunDone) {
     throw new Refusal('The failed jobs of this commit were already run a second time. A failure that comes back is not a passing one.');
   }
-  return [{ id: nextActionId(session), type: 'rerun', status: 'prepared', note: null, pullRequest: pullRequest.number, runs }];
+  return [{ id: nextActionId(session.actions), type: 'rerun', status: 'prepared', note: null, pullRequest: pullRequest.number, runs }];
 };
 
 /**
@@ -78,13 +79,12 @@ const isolate = (session: Session, pullRequest: SessionPullRequest, names: strin
     }
   }
 
-  // The part of the name of the group's branch that the repository's branches share, such as `deps/`.
-  const branchPrefix = marker.branch.includes('/') ? marker.branch.slice(0, marker.branch.indexOf('/') + 1) : '';
+  const prefix = branchPrefix(marker.branch);
   const titlePrefix = semanticPrefix(marker.title);
   // Two dependencies can share a name and a version, such as the `node` of a Dockerfile and
   // the one a workflow sets up. Each needs a branch of its own, so those name their source too.
   const branchOf = (update: Update, withSource: boolean): string => {
-    return `${branchPrefix}${slug(update.depName)}-${withSource ? `${slug(update.datasource)}-` : ''}${slug(displayTarget(update))}`;
+    return `${prefix}${slug(update.depName)}-${withSource ? `${slug(update.datasource)}-` : ''}${slug(displayTarget(update))}`;
   };
   // Looked for among all dependencies of the group: the other one may be isolated by a later run.
   const firstOfEach = new Map<string, Update>();
@@ -99,9 +99,8 @@ const isolate = (session: Session, pullRequest: SessionPullRequest, names: strin
     const first = updates[0] as Update;
     const target = displayTarget(first);
     const branch = branchOf(first, 1 < plain.filter((name) => name === branchOf(first, false)).length);
-    const id = `a${session.actions.length + actions.length + 1}`;
     actions.push({
-      id,
+      id: nextActionId([...session.actions, ...actions]),
       type: 'open',
       kind: 'isolated',
       status: 'pending',
@@ -126,7 +125,7 @@ const fix = (session: Session, pullRequest: SessionPullRequest): Action[] => {
     throw new Refusal(`${pullRequest.fixAttempts} fixes were already pushed to this pull request. Decide "hand-over" and say what was found.`);
   }
   return [{
-    id: nextActionId(session),
+    id: nextActionId(session.actions),
     type: 'fix',
     status: 'pending',
     note: null,
@@ -174,7 +173,7 @@ const main = (): number => {
         break;
       }
       case 'hand-over': {
-        actions = [{ id: nextActionId(session), type: 'comment', status: 'prepared', note: null, pullRequest: pullRequest.number }];
+        actions = [{ id: nextActionId(session.actions), type: 'comment', status: 'prepared', note: null, pullRequest: pullRequest.number }];
         break;
       }
       default: {

@@ -170,10 +170,10 @@ export type Session = {
 /** The start of the name of the temporary directory that holds a session. */
 export const SESSION_DIRECTORY_PREFIX = 'dependency-updater-';
 
-export const SESSION_FILE_NAME = 'session.json';
+const SESSION_FILE_NAME = 'session.json';
 
 /** The name of the file that keeps what the script that started the session printed. */
-export const SUMMARY_FILE_NAME = 'summary.json';
+const SUMMARY_FILE_NAME = 'summary.json';
 
 /** The name of the file in the directory of a session where stop-hook.ts counts the stops it blocked. */
 export const STOP_BLOCKS_FILE_NAME = 'stop-blocks';
@@ -300,7 +300,7 @@ export const targetKey = (update: Update): string => {
  * behind the tag of an image. Renovate also reports a `newDigest` for other updates, such
  * as the checksum of an npm package, which is written nowhere but in the lock file.
  */
-export const isDigestUpdate = (update: Update): boolean => {
+const isDigestUpdate = (update: Update): boolean => {
   return update.updateType === 'digest' || update.updateType === 'pinDigest' || update.currentDigest !== null;
 };
 
@@ -471,12 +471,13 @@ export const strangerNote = (author: Author, account: string): string => {
 };
 
 /**
- * The pull requests a number, a URL or a branch names, among those of this repository into
- * the base branch. A branch is looked up among the open ones, of which there is one at
- * most: anyone who may open a pull request can open another from the same branch into
- * another one, and write into it what they like.
+ * The pull requests of this repository that a number, a URL or a branch names. A branch is
+ * looked up among the open ones into the base branch, of which there is one at most:
+ * anyone who may open a pull request can open another from the same branch into another
+ * one, and write into it what they like. A number or a URL names one whatever it goes into,
+ * and the caller decides whether that is the branch it expects.
  */
-export const namedPullRequests = (value: string, base: string): { number: number; url: string }[] => {
+export const namedPullRequests = (value: string, base: string): { number: number; url: string; baseRefName: string }[] => {
   type Found = { number: number; url: string; baseRefName: string; isCrossRepository: boolean };
   const fields = 'number,url,baseRefName,isCrossRepository';
   // It is passed to gh, which would read a value that starts with a dash as an option.
@@ -486,10 +487,10 @@ export const namedPullRequests = (value: string, base: string): { number: number
   const candidates = /^\d+$/.test(value) || /^https?:\/\//.test(value)
     ? [ghJson<Found>(['pr', 'view', value, '--json', fields])]
     : ghJson<Found[]>(['pr', 'list', '--head', value, '--base', base, '--state', 'open', '--limit', '30', '--json', fields]);
-  return candidates.filter((candidate) => !candidate.isCrossRepository && candidate.baseRefName === base);
+  return candidates.filter((candidate) => !candidate.isCrossRepository);
 };
 
-export const sessionFile = (directory: string): string => {
+const sessionFile = (directory: string): string => {
   return path.join(directory, SESSION_FILE_NAME);
 };
 
@@ -556,8 +557,9 @@ export const findAction = (session: Session, id: string): Action => {
   return action;
 };
 
-export const nextActionId = (session: Session): string => {
-  return `a${session.actions.length + 1}`;
+/** The id of the action that comes after the ones there are. */
+export const nextActionId = (actions: Action[]): string => {
+  return `a${actions.length + 1}`;
 };
 
 /** The files of an action in the directory of a session. */
@@ -575,6 +577,16 @@ export const actionFiles = (directory: string, id: string): { patch: string; fix
 /** The words before the subject of a title that follows Conventional Commits, such as `deps: `. */
 export const semanticPrefix = (title: string): string => {
   return /^[a-z]+(?:\([^)]*\))?!?: /.exec(title)?.[0] ?? '';
+};
+
+/** The subject of a commit with the prefix of a title, unless it has one of its own. */
+export const withSemanticPrefix = (subject: string, title: string): string => {
+  return semanticPrefix(subject) === '' ? `${semanticPrefix(title)}${subject}` : subject;
+};
+
+/** The part of the name of a branch that the branches of the repository share, such as `deps/`, or nothing. */
+export const branchPrefix = (branch: string): string => {
+  return branch.slice(0, branch.indexOf('/') + 1);
 };
 
 export const errorMessage = (error: unknown): string => {

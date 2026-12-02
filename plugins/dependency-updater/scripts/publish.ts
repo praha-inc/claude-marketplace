@@ -61,6 +61,7 @@ import { parseArgs } from 'node:util';
 
 import {
   actionFiles,
+  branchPrefix,
   COMMENT_MARKERS,
   currentRepository,
   decodeMarker,
@@ -77,10 +78,10 @@ import {
   readSession,
   rewritesDeclaration,
   run,
-  semanticPrefix,
   tokenAccount,
   updateKey,
   withMarker,
+  withSemanticPrefix,
 } from './shared.ts';
 import { changesVersionsOnly, versionsIn } from './version-change.ts';
 
@@ -149,10 +150,12 @@ type Context = {
   /** The base branch as it is on the remote now, which may be ahead of where the session began. */
   baseHead: string;
   defaultBranch: string;
-  /** The pull request a `fix` session is about, as whoever started this script named it, or null for an `update` session. */
-  fixOf: number | null;
-  /** What that pull request holds, as its description on GitHub says, or null for an `update` session. */
-  fixMarker: Marker | null;
+  /**
+   * The pull request a `fix` session is about, as whoever started this script named it, and
+   * what its description on GitHub says it holds. Both as they were when this run began.
+   * Null for an `update` session.
+   */
+  about: { pullRequest: PullRequest; marker: Marker } | null;
   /** Whether a pull request of this session may merge on its own at all. */
   automerge: boolean;
   /** The account the token acts as, which opens the pull requests of this plugin. */
@@ -174,11 +177,11 @@ const fetchPullRequest = (number: number): PullRequest => {
   return ghJson<PullRequest>(['pr', 'view', String(number), '--json', PULL_REQUEST_FIELDS]);
 };
 
-/** The one pull request `--pull-request` names. */
+/** The one pull request `--pull-request` names. It goes into the base branch, also when a number names it. */
 const findNamedPullRequest = (value: string, base: string): { number: number; url: string } => {
-  const own = namedPullRequests(value, base);
-  const [found] = own;
-  if (found === undefined || 1 < own.length) {
+  const named = namedPullRequests(value, base).filter((candidate) => candidate.baseRefName === base);
+  const [found] = named;
+  if (found === undefined || 1 < named.length) {
     throw new Error(`"${value}" does not name one pull request of this repository into ${base}.`);
   }
   return found;
@@ -218,25 +221,48 @@ const readNotes = (context: Context, id: string): string => {
   return existsSync(notes) ? readFileSync(notes, 'utf8').trim() : '';
 };
 
+const outcome = (action: Action, result: Outcome['result'], detail: string, rest: Pick<Outcome, 'url' | 'warnings'> = {}): Outcome => {
+  return { action: action.id, type: action.type, result, detail, ...rest };
+};
+
 /**
- * Applies patches on top of a commit, each as a commit of its own, and returns the last
- * one. The commits are built in a temporary worktree and are not on any branch: they are
- * pushed by their id.
+ * The pull request an action names, with what its marker says, or why it is not one to act
+ * on: only an open pull request of this plugin is.
  */
-const buildCommits = (start: string, commits: { patch: string; message: string }[]): string => {
+const ownPullRequest = (context: Context, number: unknown): { pullRequest: PullRequest; marker: Marker } | string => {
+  const pullRequest = fetchPullRequest(assertNumber(number));
+  const marker = decodeMarker(pullRequest.body);
+  if (pullRequest.state !== 'OPEN' || marker === null || !isOwn(context, pullRequest)) {
+    return `#${pullRequest.number} is not an open pull request that ${context.publisher} opened with this plugin.`;
+  }
+  return { pullRequest, marker };
+};
+
+/**
+ * Runs a step in a temporary worktree at a commit. The commits it makes there are not on
+ * any branch: they are pushed by their id.
+ */
+const inWorktree = <T>(start: string, step: (worktree: string) => T): T => {
   const temporary = mkdtempSync(path.join(tmpdir(), 'dependency-updater-publish-'));
   const worktree = path.join(temporary, 'tree');
   git(['worktree', 'add', '--detach', worktree, start]);
   try {
+    return step(worktree);
+  } finally {
+    run('git', ['worktree', 'remove', '--force', worktree]);
+    rmSync(temporary, { recursive: true, force: true });
+  }
+};
+
+/** Applies patches on top of a commit, each as a commit of its own, and returns the last one. */
+const buildCommits = (start: string, commits: { patch: string; message: string }[]): string => {
+  return inWorktree(start, (worktree) => {
     for (const { patch, message } of commits) {
       git(['apply', '--index', patch], worktree);
       git(['commit', '--quiet', '--no-verify', '--message', message], worktree);
     }
     return git(['rev-parse', 'HEAD'], worktree);
-  } finally {
-    run('git', ['worktree', 'remove', '--force', worktree]);
-    rmSync(temporary, { recursive: true, force: true });
-  }
+  });
 };
 
 /** The files that differ between two commits. Separated by NUL, which leaves unusual names as they are. */
@@ -247,11 +273,6 @@ const changedFiles = (start: string, head: string): string[] => {
 /** How one file differs between two commits, without lines of context. */
 const patchOf = (start: string, head: string, file: string): string => {
   return gitRaw(['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-renames', '--unified=0', start, head, '--', file]);
-};
-
-/** Whether a file differs between two commits in the versions it names and in nothing else. */
-const onlyVersionsChanged = (start: string, head: string, file: string): boolean => {
-  return changesVersionsOnly(patchOf(start, head, file));
 };
 
 /** An action or a reusable workflow that is used at a commit: `owner/repository[/path]@<commit>`. */
@@ -345,7 +366,7 @@ const assertWorkflowsKept = (start: string, head: string, updates: Update[]): vo
 const onlyUpdates = (start: string, head: string, updates: Update[]): boolean => {
   const declared = new Set(updates.map((update) => update.packageFile));
   return changedFiles(start, head).every((file) => {
-    return LOCK_FILES.has(path.basename(file)) || (declared.has(file) && onlyVersionsChanged(start, head, file));
+    return LOCK_FILES.has(path.basename(file)) || (declared.has(file) && changesVersionsOnly(patchOf(start, head, file)));
   });
 };
 
@@ -421,15 +442,21 @@ const addLabels = (number: number, labels: string[], warnings: string[]): void =
   }
 };
 
-/** The way of merging the repository allows, in the order Renovate prefers them. */
+let allowedMergeMethod: string | undefined;
+
+/** The way of merging the repository allows, in the order Renovate prefers them. Asked once for a run. */
 const mergeMethod = (): string => {
-  const allowed = ghJson<{ squashMergeAllowed: boolean; mergeCommitAllowed: boolean; rebaseMergeAllowed: boolean }>(
-    ['repo', 'view', '--json', 'squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed'],
-  );
-  if (allowed.squashMergeAllowed) {
-    return 'SQUASH';
+  if (allowedMergeMethod === undefined) {
+    const allowed = ghJson<{ squashMergeAllowed: boolean; mergeCommitAllowed: boolean }>(
+      ['repo', 'view', '--json', 'squashMergeAllowed,mergeCommitAllowed'],
+    );
+    if (allowed.squashMergeAllowed) {
+      allowedMergeMethod = 'SQUASH';
+    } else {
+      allowedMergeMethod = allowed.mergeCommitAllowed ? 'MERGE' : 'REBASE';
+    }
   }
-  return allowed.mergeCommitAllowed ? 'MERGE' : 'REBASE';
+  return allowedMergeMethod;
 };
 
 const ENABLE_AUTOMERGE = `
@@ -514,16 +541,16 @@ const whyNotReplaceable = (context: Context, branch: string, head: string): stri
 /**
  * Why a newly isolated pull request does not merge on its own, or null when it may. The
  * configuration decides, as it does for a group: the pull request the dependency is taken
- * out of is read from GitHub, where this plugin wrote down whether its group merges on its
- * own, and the updates have to be ones of that group.
+ * out of is the one this run was started for, as GitHub has it, where this plugin wrote
+ * down whether its group merges on its own. That the updates are ones of that group was
+ * checked before the commits were built.
  */
 const whyIsolatedWaits = (context: Context, action: OpenAction): string | null => {
-  if (context.fixOf === null || action.pullRequest !== null) {
+  if (context.about === null || action.pullRequest !== null) {
     return 'only a pull request that a fix newly opens for a dependency of a group can';
   }
-  const group = fetchPullRequest(context.fixOf);
-  const marker = decodeMarker(group.body);
-  if (group.state !== 'OPEN' || !isOwn(context, group) || marker === null || marker.kind !== 'group' || marker.head !== group.headRefOid) {
+  const { pullRequest: group, marker } = context.about;
+  if (group.state !== 'OPEN' || marker.kind !== 'group' || marker.head !== group.headRefOid) {
     return `#${group.number} is not an open group that ${context.publisher} opened, as it was pushed`;
   }
   if (!marker.automerge) {
@@ -533,10 +560,6 @@ const whyIsolatedWaits = (context: Context, action: OpenAction): string | null =
   // as well: where it is not, nothing of the group merges on its own in this repository.
   if (group.autoMergeRequest === null || group.autoMergeRequest === undefined) {
     return `GitHub is not set to merge the group of #${group.number} on its own`;
-  }
-  const known = new Set(marker.updates.map((update) => updateKey(update)));
-  if (!action.updates.every((update) => known.has(updateKey(update)))) {
-    return `its updates are not all updates of #${group.number}`;
   }
   return null;
 };
@@ -559,13 +582,12 @@ const open = (context: Context, action: OpenAction): Outcome => {
   // A session that fixes is prepared next to the code of a dependency. What it opens is held
   // to the pull request it is about, as GitHub has it: its updates, its labels, and the
   // part of its branch name that the branches of the repository share.
-  if (context.fixMarker !== null) {
-    const about = context.fixMarker;
+  if (context.about !== null) {
+    const about = context.about.marker;
     const known = new Map(about.updates.map((update) => [updateKey(update), update]));
     updates = action.updates.flatMap((update) => known.get(updateKey(update)) ?? []);
-    const prefix = about.branch.slice(0, about.branch.indexOf('/') + 1);
-    if (updates.length !== action.updates.length || !branch.startsWith(prefix)) {
-      throw new Error(`The action is not one for updates of #${String(context.fixOf)}, on a branch named like its own.`);
+    if (updates.length !== action.updates.length || !branch.startsWith(branchPrefix(about.branch))) {
+      throw new Error(`The action is not one for updates of #${context.about.pullRequest.number}, on a branch named like its own.`);
     }
     labels = labels.filter((label) => about.labels.includes(label));
   }
@@ -576,16 +598,19 @@ const open = (context: Context, action: OpenAction): Outcome => {
   if (action.pullRequest === null) {
     const reason = current === null ? null : whyNotReplaceable(context, branch, current);
     if (reason !== null) {
-      return { action: action.id, type: action.type, result: 'skipped', detail: reason };
+      return outcome(action, 'skipped', reason);
     }
   } else {
-    existing = fetchPullRequest(assertNumber(action.pullRequest));
-    const marker = decodeMarker(existing.body);
-    if (existing.state !== 'OPEN' || existing.headRefName !== branch || !isOwn(context, existing)) {
-      return { action: action.id, type: action.type, result: 'skipped', detail: `#${existing.number} is not an open pull request that ${context.publisher} opened from the branch ${branch}.` };
+    const own = ownPullRequest(context, action.pullRequest);
+    if (typeof own === 'string') {
+      return outcome(action, 'skipped', own);
     }
-    if (marker === null || marker.kind !== action.kind || marker.head !== existing.headRefOid || current !== existing.headRefOid) {
-      return { action: action.id, type: action.type, result: 'skipped', detail: `Someone else pushed to #${existing.number}, or its description lost its marker, so its branch is not replaced.` };
+    existing = own.pullRequest;
+    if (existing.headRefName !== branch) {
+      return outcome(action, 'skipped', `#${existing.number} is not a pull request from the branch ${branch}.`);
+    }
+    if (own.marker.kind !== action.kind || own.marker.head !== existing.headRefOid || current !== existing.headRefOid) {
+      return outcome(action, 'skipped', `Someone else pushed to #${existing.number}, or it is of another kind than the action, so its branch is not replaced.`);
     }
   }
 
@@ -594,8 +619,7 @@ const open = (context: Context, action: OpenAction): Outcome => {
     if (action.kind === 'group') {
       throw new Error('A group may not carry changes besides its updates.');
     }
-    const prefix = semanticPrefix(title);
-    commits.push({ patch: files.fixPatch, message: assertText(action.fixMessage, 'message for its fix').replace(/^(?![a-z]+(?:\([^)]*\))?!?: )/, prefix) });
+    commits.push({ patch: files.fixPatch, message: withSemanticPrefix(assertText(action.fixMessage, 'message for its fix'), title) });
   }
   const head = buildCommits(session.baseSha, commits);
   assertWorkflowsKept(session.baseSha, head, updates);
@@ -627,13 +651,8 @@ const open = (context: Context, action: OpenAction): Outcome => {
   }
 
   if (dryRun) {
-    return {
-      action: action.id,
-      type: action.type,
-      result: 'done',
-      detail: `Would push ${head} to ${branch} and ${existing === null ? 'create a pull request' : `update #${existing.number}`} titled "${title}"${automerge ? ', merging on its own' : ''}.`,
-      warnings,
-    };
+    const change = existing === null ? 'create a pull request' : `update #${existing.number}`;
+    return outcome(action, 'done', `Would push ${head} to ${branch} and ${change} titled "${title}"${automerge ? ', merging on its own' : ''}.`, { warnings });
   }
 
   // The branch is only replaced when it still holds what was read above.
@@ -670,14 +689,8 @@ const open = (context: Context, action: OpenAction): Outcome => {
     disableAutomerge(pullRequest, warnings);
   }
 
-  return {
-    action: action.id,
-    type: action.type,
-    result: 'done',
-    detail: `${existing === null ? 'Created' : 'Rebuilt'} #${pullRequest.number} "${title}" with ${updates.length} update(s)${merging ? ', merging on its own' : ''}.`,
-    url: pullRequest.url,
-    warnings,
-  };
+  const change = existing === null ? 'Created' : 'Rebuilt';
+  return outcome(action, 'done', `${change} #${pullRequest.number} "${title}" with ${updates.length} update(s)${merging ? ', merging on its own' : ''}.`, { url: pullRequest.url, warnings });
 };
 
 /**
@@ -693,23 +706,26 @@ const waitingBody = (pullRequest: PullRequest, marker: Marker, head: string): st
 };
 
 const fix = (context: Context, action: FixAction): Outcome => {
-  const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
-  const marker = decodeMarker(pullRequest.body);
+  const own = ownPullRequest(context, action.pullRequest);
+  if (typeof own === 'string') {
+    return outcome(action, 'skipped', own);
+  }
+  const { pullRequest, marker } = own;
   const files = actionFiles(context.directory, action.id);
   const warnings: string[] = [];
-  if (pullRequest.state !== 'OPEN' || marker === null || marker.kind !== 'isolated' || !isOwn(context, pullRequest)) {
-    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open isolated pull request that ${context.publisher} opened with this plugin.` };
+  if (marker.kind !== 'isolated') {
+    return outcome(action, 'skipped', `#${pullRequest.number} is not an isolated pull request, and a fix only goes to one.`);
   }
   if (pullRequest.headRefOid !== action.head || marker.head !== action.head) {
-    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} has changed since the fix was written, so the fix is not pushed.` };
+    return outcome(action, 'skipped', `#${pullRequest.number} has changed since the fix was written, so the fix is not pushed.`);
   }
 
-  const message = assertText(action.fixMessage, 'message for its fix').replace(/^(?![a-z]+(?:\([^)]*\))?!?: )/, semanticPrefix(marker.title));
+  const message = withSemanticPrefix(assertText(action.fixMessage, 'message for its fix'), marker.title);
   const head = buildCommits(action.head, [{ patch: files.fixPatch, message }]);
   // A further commit changes nothing there that the update did not: the versions are the same ones.
   assertWorkflowsKept(action.head, head, marker.updates);
   if (context.dryRun) {
-    return { action: action.id, type: action.type, result: 'done', detail: `Would push the fix ${head} to #${pullRequest.number}.` };
+    return outcome(action, 'done', `Would push the fix ${head} to #${pullRequest.number}.`);
   }
 
   // Before the push: a fix must never be merged by a setting that was meant for the update alone.
@@ -720,55 +736,51 @@ const fix = (context: Context, action: FixAction): Outcome => {
   });
   comment(pullRequest.number, [readNotes(context, action.id) || `Pushed a fix: ${message}`, COMMENT_MARKERS.fix].join('\n\n'));
 
-  return { action: action.id, type: action.type, result: 'done', detail: `Pushed a fix to #${pullRequest.number}.`, url: pullRequest.url, warnings };
+  return outcome(action, 'done', `Pushed a fix to #${pullRequest.number}.`, { url: pullRequest.url, warnings });
 };
 
 const rebase = (context: Context, action: RebaseAction): Outcome => {
-  const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
-  const marker = decodeMarker(pullRequest.body);
-  if (pullRequest.state !== 'OPEN' || marker === null || !isOwn(context, pullRequest)) {
-    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request that ${context.publisher} opened with this plugin.` };
+  const own = ownPullRequest(context, action.pullRequest);
+  if (typeof own === 'string') {
+    return outcome(action, 'skipped', own);
   }
+  const { pullRequest, marker } = own;
   if (pullRequest.headRefOid !== action.head || marker.head !== action.head) {
-    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} has changed since the session began.` };
+    return outcome(action, 'skipped', `#${pullRequest.number} has changed since the session began.`);
   }
 
   git(['fetch', '--quiet', 'origin', pullRequest.headRefName]);
   const commits = git(['rev-list', '--reverse', action.head, '--not', context.baseHead]).split('\n').filter((commit) => commit !== '');
-  const temporary = mkdtempSync(path.join(tmpdir(), 'dependency-updater-publish-'));
-  const worktree = path.join(temporary, 'tree');
-  git(['worktree', 'add', '--detach', worktree, context.baseHead]);
-  let head: string;
-  try {
+  const head = inWorktree(context.baseHead, (worktree) => {
     const picked = run('git', ['cherry-pick', '--allow-empty', ...commits], { cwd: worktree });
-    if (picked.status !== 0) {
-      return { action: action.id, type: action.type, result: 'skipped', detail: `The commits of #${pullRequest.number} do not apply to the base branch any more. The next run rebuilds the branch.` };
-    }
-    head = git(['rev-parse', 'HEAD'], worktree);
-  } finally {
-    run('git', ['worktree', 'remove', '--force', worktree]);
-    rmSync(temporary, { recursive: true, force: true });
+    return picked.status === 0 ? git(['rev-parse', 'HEAD'], worktree) : null;
+  });
+  if (head === null) {
+    return outcome(action, 'skipped', `The commits of #${pullRequest.number} do not apply to the base branch any more. The next run rebuilds the branch.`);
   }
   if (context.dryRun) {
-    return { action: action.id, type: action.type, result: 'done', detail: `Would move #${pullRequest.number} onto the base branch.` };
+    return outcome(action, 'done', `Would move #${pullRequest.number} onto the base branch.`);
   }
 
   git(['push', '--quiet', `--force-with-lease=refs/heads/${pullRequest.headRefName}:${action.head}`, 'origin', `${head}:refs/heads/${pullRequest.headRefName}`]);
   recorded(pullRequest.headRefName, head, action.head, () => {
     return gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], withMarker(pullRequest.body, { ...marker, head }));
   });
-  return { action: action.id, type: action.type, result: 'done', detail: `Moved #${pullRequest.number} onto the base branch.`, url: pullRequest.url };
+  return outcome(action, 'done', `Moved #${pullRequest.number} onto the base branch.`, { url: pullRequest.url });
 };
 
 const close = (context: Context, action: CloseAction): Outcome => {
-  const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
-  const marker = decodeMarker(pullRequest.body);
-  if (pullRequest.state !== 'OPEN' || marker === null || marker.head !== pullRequest.headRefOid || !isOwn(context, pullRequest)) {
-    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request that ${context.publisher} opened with this plugin and that still holds what it pushed.` };
+  const own = ownPullRequest(context, action.pullRequest);
+  if (typeof own === 'string') {
+    return outcome(action, 'skipped', own);
+  }
+  const { pullRequest, marker } = own;
+  if (marker.head !== pullRequest.headRefOid) {
+    return outcome(action, 'skipped', `#${pullRequest.number} no longer holds what this plugin pushed, so it is not closed.`);
   }
   const reason = assertText(action.reason, 'reason');
   if (context.dryRun) {
-    return { action: action.id, type: action.type, result: 'done', detail: `Would close #${pullRequest.number}: ${reason}` };
+    return outcome(action, 'done', `Would close #${pullRequest.number}: ${reason}`);
   }
 
   gh(['pr', 'close', String(pullRequest.number), '--comment', reason]);
@@ -777,24 +789,25 @@ const close = (context: Context, action: CloseAction): Outcome => {
   if (deleted.status !== 0) {
     warnings.push(`The branch ${pullRequest.headRefName} could not be deleted: ${deleted.stderr.trim()}`);
   }
-  return { action: action.id, type: action.type, result: 'done', detail: `Closed #${pullRequest.number}: ${reason}`, url: pullRequest.url, warnings };
+  return outcome(action, 'done', `Closed #${pullRequest.number}: ${reason}`, { url: pullRequest.url, warnings });
 };
 
 const rerun = (context: Context, action: RerunAction): Outcome => {
-  const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
-  if (pullRequest.state !== 'OPEN' || decodeMarker(pullRequest.body) === null || !isOwn(context, pullRequest)) {
-    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request that ${context.publisher} opened with this plugin.` };
+  const own = ownPullRequest(context, action.pullRequest);
+  if (typeof own === 'string') {
+    return outcome(action, 'skipped', own);
   }
+  const { pullRequest } = own;
   // Only runs of the commit the pull request is at: the ids come from the session.
   const runs = (Array.isArray(action.runs) ? action.runs.map((id) => assertNumber(id)) : []).filter((id) => {
     const viewed = run('gh', ['run', 'view', String(id), '--json', 'headSha', '--jq', '.headSha']);
     return viewed.status === 0 && viewed.stdout.trim() === pullRequest.headRefOid;
   });
   if (runs.length === 0) {
-    return { action: action.id, type: action.type, result: 'skipped', detail: `None of the workflow runs is one of the commit #${pullRequest.number} is at.` };
+    return outcome(action, 'skipped', `None of the workflow runs is one of the commit #${pullRequest.number} is at.`);
   }
   if (context.dryRun) {
-    return { action: action.id, type: action.type, result: 'done', detail: `Would run the failed jobs of ${runs.length} workflow run(s) of #${pullRequest.number} again.` };
+    return outcome(action, 'done', `Would run the failed jobs of ${runs.length} workflow run(s) of #${pullRequest.number} again.`);
   }
 
   for (const id of runs) {
@@ -804,21 +817,21 @@ const rerun = (context: Context, action: RerunAction): Outcome => {
     readNotes(context, action.id) || 'The failure does not look related to the updates, so the failed jobs are run once more.',
     COMMENT_MARKERS.rerun(pullRequest.headRefOid),
   ].join('\n\n'));
-  return { action: action.id, type: action.type, result: 'done', detail: `Ran the failed jobs of #${pullRequest.number} again.`, url: pullRequest.url };
+  return outcome(action, 'done', `Ran the failed jobs of #${pullRequest.number} again.`, { url: pullRequest.url });
 };
 
 const handOver = (context: Context, action: CommentAction): Outcome => {
-  const pullRequest = fetchPullRequest(assertNumber(action.pullRequest));
-  const marker = decodeMarker(pullRequest.body);
-  if (pullRequest.state !== 'OPEN' || marker === null || !isOwn(context, pullRequest)) {
-    return { action: action.id, type: action.type, result: 'skipped', detail: `#${pullRequest.number} is not an open pull request that ${context.publisher} opened with this plugin.` };
+  const own = ownPullRequest(context, action.pullRequest);
+  if (typeof own === 'string') {
+    return outcome(action, 'skipped', own);
   }
+  const { pullRequest, marker } = own;
   const notes = readNotes(context, action.id);
   if (notes === '') {
     throw new Error('There are no notes to post. Write what was found to the notes file of the action.');
   }
   if (context.dryRun) {
-    return { action: action.id, type: action.type, result: 'done', detail: `Would hand #${pullRequest.number} over with a comment.` };
+    return outcome(action, 'done', `Would hand #${pullRequest.number} over with a comment.`);
   }
 
   const warnings: string[] = [];
@@ -827,7 +840,7 @@ const handOver = (context: Context, action: CommentAction): Outcome => {
     gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], waitingBody(pullRequest, marker, marker.head));
   }
   comment(pullRequest.number, [notes, COMMENT_MARKERS.handOver(pullRequest.headRefOid)].join('\n\n'));
-  return { action: action.id, type: action.type, result: 'done', detail: `Handed #${pullRequest.number} over with a comment.`, url: pullRequest.url, warnings };
+  return outcome(action, 'done', `Handed #${pullRequest.number} over with a comment.`, { url: pullRequest.url, warnings });
 };
 
 /**
@@ -878,12 +891,12 @@ const reportIsolation = (context: Context, outcomes: Outcome[]): void => {
     return action.type === 'open' && action.kind === 'isolated'
       && outcomes.some((outcome) => outcome.action === action.id && outcome.result === 'done' && outcome.url !== undefined);
   });
-  if (context.dryRun || context.fixOf === null || isolated.length === 0) {
+  if (context.dryRun || context.about === null || isolated.length === 0) {
     return;
   }
   // Which pull request, and whether it is a group, is not for the session to say.
-  const source = fetchPullRequest(context.fixOf);
-  if (source.state !== 'OPEN' || !isOwn(context, source) || decodeMarker(source.body)?.kind !== 'group') {
+  const { pullRequest: source, marker } = context.about;
+  if (source.state !== 'OPEN' || marker.kind !== 'group') {
     return;
   }
   const lines = isolated.map((action) => {
@@ -954,8 +967,7 @@ const main = (): number => {
     // of the `fix` skill is prepared next to code of the dependencies, and is the fix of one
     // pull request, which whoever starts this script names.
     const named = values['pull-request'];
-    let fixOf: number | null = null;
-    let fixMarker: Marker | null = null;
+    let about: Context['about'] = null;
     if (named === undefined) {
       if (session.kind !== 'update' || (session.pullRequest ?? null) !== null) {
         process.stderr.write('The session is not one of the `update` skill. Name the pull request a `fix` session is about with --pull-request.\n');
@@ -971,13 +983,13 @@ const main = (): number => {
         process.stderr.write(`The session is not about ${found.url}, which is the pull request this run was started for.\n`);
         return 1;
       }
-      const about = fetchPullRequest(found.number);
-      fixMarker = decodeMarker(about.body);
-      if (about.isCrossRepository || !isOpenedBy(about, publisher) || fixMarker === null) {
+      const pullRequest = fetchPullRequest(found.number);
+      const marker = decodeMarker(pullRequest.body);
+      if (pullRequest.isCrossRepository || !isOpenedBy(pullRequest, publisher) || marker === null) {
         process.stderr.write(`${found.url} is not a pull request that ${publisher} opened with this plugin, so there is nothing of this plugin to fix in it.\n`);
         return 1;
       }
-      fixOf = found.number;
+      about = { pullRequest, marker };
     }
     git(['fetch', '--quiet', 'origin', session.baseRef]);
     const context: Context = {
@@ -987,8 +999,7 @@ const main = (): number => {
       baseHead: git(['rev-parse', 'FETCH_HEAD']),
       defaultBranch: repository.defaultBranch,
       automerge: !values['no-automerge'],
-      fixOf,
-      fixMarker,
+      about,
       publisher,
     };
     if (run('git', ['cat-file', '-e', `${session.baseSha}^{commit}`]).status !== 0) {
@@ -1010,21 +1021,21 @@ const main = (): number => {
     for (const action of session.actions) {
       if (action.status === 'pending') {
         // Whoever prepared the session stopped before this action, so the session is not what was planned.
-        outcomes.push({ action: action.id, type: action.type, result: 'failed', detail: 'The action was neither prepared nor given up.' });
+        outcomes.push(outcome(action, 'failed', 'The action was neither prepared nor given up.'));
         continue;
       }
       if (action.status !== 'prepared') {
-        outcomes.push({ action: action.id, type: action.type, result: 'skipped', detail: action.note ?? `The action is ${action.status}.` });
+        outcomes.push(outcome(action, 'skipped', action.note ?? `The action is ${action.status}.`));
         continue;
       }
-      if (fixOf !== null && !belongsToFix(action, fixOf)) {
-        outcomes.push({ action: action.id, type: action.type, result: 'failed', detail: `The action is not one that the fix of #${fixOf} can hold.` });
+      if (about !== null && !belongsToFix(action, about.pullRequest.number)) {
+        outcomes.push(outcome(action, 'failed', `The action is not one that the fix of #${about.pullRequest.number} can hold.`));
         continue;
       }
       try {
         outcomes.push(publish(context, action));
       } catch (error) {
-        outcomes.push({ action: action.id, type: action.type, result: 'failed', detail: errorMessage(error) });
+        outcomes.push(outcome(action, 'failed', errorMessage(error)));
       }
     }
     try {

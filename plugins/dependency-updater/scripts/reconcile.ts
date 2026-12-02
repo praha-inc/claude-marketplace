@@ -3,7 +3,7 @@
  * branch and the pull requests that are on GitHub. It reads nothing itself, so that it can
  * be given any state to decide on.
  */
-import { dependencyKey, targetKey, updateKey } from './shared.ts';
+import { dependencyKey, nextActionId, targetKey, updateKey } from './shared.ts';
 
 import type { DetectedBranch } from './detect.ts';
 import type { Action, Marker, Update } from './shared.ts';
@@ -81,7 +81,7 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
     }
   }
 
-  const nextId = (): string => `a${result.actions.length + 1}`;
+  const nextId = (): string => nextActionId(result.actions);
   const detectedNames = new Set(branches.map((branch) => branch.branchName));
 
   for (const branch of branches) {

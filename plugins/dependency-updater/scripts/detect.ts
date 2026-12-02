@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
-import { isRecord, run, updateKey } from './shared.ts';
+import { isRecord, run, semanticPrefix, updateKey } from './shared.ts';
 
 import type { Update } from './shared.ts';
 
@@ -30,6 +30,21 @@ const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 export const isExactVersion = (value: unknown): value is string => {
   return typeof value === 'string' && EXACT_VERSION.test(value);
+};
+
+/**
+ * What npm says of a version of Renovate, or of the versions a tag or a range stands for:
+ * the value of one field, which is undefined when npm did not answer, and what it printed.
+ */
+const viewRenovate = (version: string, field: string): { value: unknown; output: string } => {
+  const result = run('npm', ['view', `renovate@${version}`, field, '--json']);
+  let value: unknown;
+  try {
+    value = result.status === 0 ? JSON.parse(result.stdout) : undefined;
+  } catch {
+    value = undefined;
+  }
+  return { value, output: result.stderr.trim() || result.stdout.trim() };
 };
 
 let resolvedVersion: string | undefined;
@@ -48,17 +63,11 @@ export const renovateVersion = (): string => {
     resolvedVersion = wanted;
     return resolvedVersion;
   }
-  const result = run('npm', ['view', `renovate@${wanted}`, 'version', '--json']);
-  let found: unknown;
-  try {
-    found = JSON.parse(result.stdout);
-  } catch {
-    found = undefined;
-  }
+  const { value, output } = viewRenovate(wanted, 'version');
   // A range matches several versions, which npm lists from the oldest to the newest.
-  const version: unknown = Array.isArray(found) ? found.at(-1) : found;
-  if (result.status !== 0 || !isExactVersion(version)) {
-    throw new Error(`The version of Renovate that "${wanted}" stands for could not be looked up with npm:\n${result.stderr.trim() || result.stdout.trim()}`);
+  const version: unknown = Array.isArray(value) ? value.at(-1) : value;
+  if (!isExactVersion(version)) {
+    throw new Error(`The version of Renovate that "${wanted}" stands for could not be looked up with npm:\n${output}`);
   }
   resolvedVersion = version;
   return resolvedVersion;
@@ -72,13 +81,10 @@ const TITLE_MESSAGE_PREFIX = 'prTitle: ';
 const FINISHED_MESSAGE = 'Repository finished';
 /** The level from which Renovate's log lines are warnings. */
 const WARNING_LEVEL = 40;
-/** A subject that follows Conventional Commits, such as `deps: update something`. */
-const SEMANTIC_SUBJECT = /^[a-z]+(?:\([^)]*\))?!?: \S/;
 
 export type DetectedBranch = {
   branchName: string;
   title: string;
-  groupName: string | null;
   /** Whether every update on the branch may merge on its own. One that may not holds back the rest. */
   automerge: boolean;
   labels: string[];
@@ -126,7 +132,7 @@ const usesSemanticCommits = (directory: string): boolean => {
     return false;
   }
   const subjects = result.stdout.split('\n').filter((subject) => subject !== '');
-  const semantic = subjects.filter((subject) => SEMANTIC_SUBJECT.test(subject));
+  const semantic = subjects.filter((subject) => semanticPrefix(subject) !== '');
   return 0 < subjects.length && subjects.length <= semantic.length * 2;
 };
 
@@ -183,7 +189,11 @@ const readLine = (line: string, log: Log): void => {
   }
 };
 
-const publishTimes = new Map<string, string>();
+const publishTimes = new Map<string, number>();
+
+const isTime = (value: unknown): value is string => {
+  return typeof value === 'string' && !Number.isNaN(Date.parse(value));
+};
 
 /**
  * The environment npx installs and runs a version of Renovate in. Renovate names ranges for
@@ -195,24 +205,18 @@ const publishTimes = new Map<string, string>();
  * Renovate inherits the setting. It looks versions up over HTTP itself and starts no npm
  * in a run that only looks up, which is the only kind this plugin makes.
  */
-export const renovateEnvironment = (version: string): NodeJS.ProcessEnv => {
+const renovateEnvironment = (version: string): NodeJS.ProcessEnv => {
   let published = publishTimes.get(version);
   if (published === undefined) {
-    const result = run('npm', ['view', `renovate@${version}`, 'time', '--json']);
-    let times: unknown;
-    try {
-      times = JSON.parse(result.stdout);
-    } catch {
-      times = undefined;
+    const { value, output } = viewRenovate(version, 'time');
+    const time = isRecord(value) ? value[version] : undefined;
+    if (!isTime(time)) {
+      throw new Error(`When Renovate ${version} was published could not be looked up with npm:\n${output}`);
     }
-    const time = isRecord(times) ? times[version] : undefined;
-    if (result.status !== 0 || typeof time !== 'string' || Number.isNaN(Date.parse(time))) {
-      throw new Error(`When Renovate ${version} was published could not be looked up with npm:\n${result.stderr.trim() || result.stdout.trim()}`);
-    }
-    published = time;
+    published = Date.parse(time);
     publishTimes.set(version, published);
   }
-  return { ...process.env, npm_config_before: new Date(Date.parse(published) + 60_000).toISOString() };
+  return { ...process.env, npm_config_before: new Date(published + 60_000).toISOString() };
 };
 
 /**
@@ -423,7 +427,6 @@ const toDetection = (log: Log, report: Report, version: string): Detection => {
     detection.branches.push({
       branchName,
       title,
-      groupName: stringOrNull(ready[0]?.['groupName']),
       automerge: ready.every((upgrade) => upgrade['automerge'] === true),
       labels: labelsOf(ready),
       updates: distinct(updates.filter((update) => update !== null)),

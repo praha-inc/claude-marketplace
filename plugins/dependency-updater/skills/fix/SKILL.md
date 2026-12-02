@@ -1,7 +1,7 @@
 ---
 name: fix
 description: Deal with a dependency update pull request of this plugin whose checks failed. Reads the logs of the failed checks, finds out which update broke them, moves that dependency out of its group into a pull request of its own, and changes the code there so that the update passes. A failure that has nothing to do with the updates is run again once, and what cannot be fixed is handed to a person with what was found. Use this whenever the user asks why a dependency update pull request fails, to fix one, or to take a failing dependency out of a group, and when running in CI after the checks of such a pull request failed, even if they do not name this skill.
-argument-hint: "<pull request number, URL or branch> [--output <directory>] [--session <directory>]"
+argument-hint: "<pull request number, URL or branch> [--output <directory>] [--base <branch>] [--session <directory>]"
 ---
 
 # Fix a dependency update that fails its checks
@@ -19,10 +19,10 @@ The scripts are in `${CLAUDE_SKILL_DIR}/../../scripts/`.
 ## 1. Read the state
 
 ```sh
-node "${CLAUDE_SKILL_DIR}/../../scripts/fetch-state.ts" <pull request> [--output <directory>]
+node "${CLAUDE_SKILL_DIR}/../../scripts/fetch-state.ts" <pull request> [--output <directory>] [--base <branch>]
 ```
 
-Pass `--output` on when it was given with the command, and do not add it otherwise.
+Pass `--output` and `--base` on when they were given with the command, and do not add them otherwise. A number or a URL names the pull request whatever branch it goes into. The name of a branch is looked up among the pull requests into the default branch, or into the one `--base` names.
 
 When `--session <directory>` was given with the command, the session was started before you ran, by a step of a workflow. Run the script with `--session <directory>` and nothing else: it reads nothing from GitHub, and prints what was found.
 
@@ -179,7 +179,7 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/publish.ts" <sessionDirectory> --pull-re
 
 Add `--no-automerge` when the user wants every fix to wait for them.
 
-The script publishes to the default branch of the repository. When `baseRef` of the pull request is another branch, add `--base <baseRef>`. `fetch-state.ts` takes the same option, and needs it to find a pull request into another branch by the name of its branch.
+The script publishes to the default branch of the repository. When `baseRef` of the pull request is another branch, add `--base <baseRef>`: the script refuses a session for another branch than the one it publishes to.
 
 ## 6. Report
 

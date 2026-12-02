@@ -5,7 +5,7 @@
  *
  * Usage: node work.ts begin <session directory> <action>
  *        node work.ts verify <session directory> <action>
- *        node work.ts end <session directory> <action> [--fix-message <message>]
+ *        node work.ts end <session directory> <action> [--fix-message <message>] [--automerge]
  *        node work.ts abandon <session directory> <action> <reason>
  *
  * - `begin` creates the worktree: at the base branch for an action that opens a pull

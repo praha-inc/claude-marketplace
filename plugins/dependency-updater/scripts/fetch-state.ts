@@ -62,11 +62,10 @@ type PullRequest = {
   headRefName: string;
   headRefOid: string;
   baseRefName: string;
-  isCrossRepository: boolean;
   statusCheckRollup: Check[] | null;
 };
 
-const FIELDS = 'number,url,state,body,author,headRefName,headRefOid,baseRefName,isCrossRepository,statusCheckRollup';
+const FIELDS = 'number,url,state,body,author,headRefName,headRefOid,baseRefName,statusCheckRollup';
 const FAILED_CONCLUSIONS = new Set(['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE']);
 const FAILED_STATES = new Set(['FAILURE', 'ERROR']);
 const WORKFLOW_RUN = /\/actions\/runs\/(\d+)/;
@@ -166,15 +165,20 @@ const main = (): number => {
 
     const repository = currentRepository();
     // Looked up the way publish.ts does it, so that both are about the same pull request.
+    // A branch is one of a pull request into the base branch. A number or a URL names a pull
+    // request whatever it goes into, and the session is then for that branch.
     const base = values.base ?? repository.defaultBranch;
     const named = namedPullRequests(target, base);
     const [found] = named;
     if (found === undefined) {
-      return stop(`"${target}" names no open pull request of this repository into ${base}. Pass --base when another branch than the default one is meant.`);
+      return stop(`"${target}" names no open pull request from a branch of this repository into ${base}. Pass --base when its branch goes into another one than the default.`);
     }
     if (1 < named.length) {
       process.stderr.write(`"${target}" names more than one pull request into ${base}.\n`);
       return 1;
+    }
+    if (values.base !== undefined && found.baseRefName !== values.base) {
+      return stop(`${found.url} goes into ${found.baseRefName}, and not into ${values.base}, which --base names.`);
     }
     const pullRequest = ghJson<PullRequest>(['pr', 'view', String(found.number), '--json', FIELDS]);
     if (!new URL(pullRequest.url).pathname.toLowerCase().startsWith(`/${repository.name.toLowerCase()}/`)) {
@@ -186,7 +190,7 @@ const main = (): number => {
     if (pullRequest.state !== 'OPEN') {
       return stop('The pull request is not open.', pullRequest);
     }
-    if (marker === null || pullRequest.isCrossRepository) {
+    if (marker === null) {
       return stop('The pull request was not created by this plugin.', pullRequest);
     }
     // The marker alone does not say so: it is text that others can write into a description.

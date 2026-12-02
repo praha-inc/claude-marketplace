@@ -3,6 +3,10 @@
  * the logs of the failed steps, and says what may be done about it. Nothing on GitHub is
  * changed.
  *
+ * The checks that count are the ones the base branch requires. While one of them still
+ * runs there is nothing to do yet, and when none of them failed there is nothing to fix.
+ * Where the base branch requires no check, all of them count.
+ *
  * Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>] [--base <branch>]
  *        node fetch-state.ts --session <directory>
  *
@@ -17,6 +21,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { fetchChecks, judgeChecks } from './checks.ts';
 import { renovateVersion } from './detect.ts';
 import {
   COMMENT_MARKERS,
@@ -41,18 +46,6 @@ import {
 
 import type { Author, FailingCheck, Session } from './shared.ts';
 
-type Check = {
-  __typename: string;
-  name?: string;
-  workflowName?: string;
-  status?: string;
-  conclusion?: string;
-  detailsUrl?: string;
-  context?: string;
-  state?: string;
-  targetUrl?: string;
-};
-
 type PullRequest = {
   number: number;
   url: string;
@@ -62,39 +55,9 @@ type PullRequest = {
   headRefName: string;
   headRefOid: string;
   baseRefName: string;
-  statusCheckRollup: Check[] | null;
 };
 
-const FIELDS = 'number,url,state,body,author,headRefName,headRefOid,baseRefName,statusCheckRollup';
-const FAILED_CONCLUSIONS = new Set(['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE']);
-const FAILED_STATES = new Set(['FAILURE', 'ERROR']);
-const WORKFLOW_RUN = /\/actions\/runs\/(\d+)/;
-
-const isPending = (check: Check): boolean => {
-  return check.__typename === 'CheckRun'
-    ? check.status !== 'COMPLETED'
-    : check.state === 'PENDING' || check.state === 'EXPECTED';
-};
-
-const toFailingCheck = (check: Check): FailingCheck | null => {
-  if (check.__typename === 'CheckRun') {
-    if (!FAILED_CONCLUSIONS.has(check.conclusion ?? '')) {
-      return null;
-    }
-    const run = WORKFLOW_RUN.exec(check.detailsUrl ?? '')?.[1];
-    return {
-      name: [check.workflowName, check.name].filter((part) => part !== undefined && part !== '').join(' / '),
-      conclusion: check.conclusion ?? '',
-      url: check.detailsUrl ?? null,
-      run: run === undefined ? null : Number(run),
-      logFile: null,
-    };
-  }
-  if (!FAILED_STATES.has(check.state ?? '')) {
-    return null;
-  }
-  return { name: check.context ?? '', conclusion: check.state ?? '', url: check.targetUrl ?? null, run: null, logFile: null };
-};
+const FIELDS = 'number,url,state,body,author,headRefName,headRefOid,baseRefName';
 
 /**
  * Saves the log of the failed steps of each workflow run, once for each run, and notes the
@@ -209,13 +172,13 @@ const main = (): number => {
       return stop('The pull request was already handed over to a person.', pullRequest);
     }
 
-    const checks = pullRequest.statusCheckRollup ?? [];
-    if (checks.some((check) => isPending(check))) {
-      return stop('Checks of the pull request are still running.', pullRequest);
+    const checks = judgeChecks(fetchChecks(repository.name, pullRequest.number));
+    if (checks.running) {
+      return stop(`${checks.required ? 'Required checks' : 'Checks'} of the pull request are still running.`, pullRequest);
     }
-    const failingChecks = checks.map((check) => toFailingCheck(check)).filter((check) => check !== null);
+    const failingChecks = checks.failing;
     if (failingChecks.length === 0) {
-      return stop('No check of the pull request has failed.', pullRequest);
+      return stop(`No ${checks.required ? 'required ' : ''}check of the pull request has failed.`, pullRequest);
     }
 
     git(['fetch', '--quiet', 'origin', pullRequest.baseRefName]);

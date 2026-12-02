@@ -276,8 +276,8 @@ jobs:
       # Add what the checks of the project need here, such as the package manager.
 
       # Reads the pull request and the logs of its failed checks. Claude is not running yet,
-      # and is not started when there is nothing to do, for example because other checks of
-      # the pull request are still running.
+      # and is not started when there is nothing to do, for example because a required check
+      # of the pull request is still running.
       - name: Read the state
         id: state
         env:
@@ -339,7 +339,8 @@ jobs:
 
 - The prepare job reads the logs of the failed checks and the release notes of the dependencies, and runs the code of the updated dependencies to reproduce the failure. All of that can contain instructions aimed at Claude. That is why the job has a token that can only read. A fix it produces can still merge on its own, when your Renovate configuration lets the group and the fix is judged fit for it: see [What merges on its own](#what-merges-on-its-own). Run `publish.ts` with `--no-automerge` in this workflow to have every fix wait for you.
 - Here the package manager is allowed as a whole, and so is git, because the skill installs the dependencies and runs the checks that failed. If a check needs more, such as a database, start it in a step before Claude. A check that cannot run in the job is judged from its log alone.
-- When several workflows run on a pull request, each failure starts this workflow, and the step that reads the state stops until the last of them has finished. Claude is not started for those runs, and nothing is published.
+- The checks that count are the ones the base branch requires, by a branch protection rule or a ruleset, because those are what keeps the pull request from being merged. A check that is not required starts no fix when it fails, and holds none back while it runs. There is nothing to configure: GitHub says of each check whether it is required. Where the base branch requires none, all of them count.
+- When several workflows with required checks run on a pull request, each failure starts this workflow, and the step that reads the state stops until the last of those checks has finished. Claude is not started for those runs, and nothing is published. So the run that looks into a failure is the one the last workflow starts: list every workflow with a required check under `workflow_run`, and where one of them can still run after another has failed, start this workflow when it completes, whatever its conclusion.
 - A workflow started by `workflow_run` is always the version on the default branch.
 
 ## How it works
@@ -363,7 +364,7 @@ jobs:
 
 ### Fixing
 
-1. **Read the state**: A script reads the pull request, saves the logs of the failed steps, and counts what was tried before.
+1. **Read the state**: A script reads the pull request and the checks its base branch requires, saves the logs of the failed steps, and counts what was tried before.
 2. **Find out what broke**: Claude reproduces the failure in a worktree, and the `investigator` agent works out which update caused it, from the logs, the release notes and by setting updates back one at a time.
 3. **Decide**: The failed jobs are run once more when the failure is unrelated. Otherwise each dependency that broke the checks is isolated.
 4. **Fix**: In the isolated pull request, Claude applies the update, then changes the code so that the checks pass. The `verifier` agent, which is not told what was changed or why, checks that the change adapts the code to the new version rather than weakening a test, a rule or a check.

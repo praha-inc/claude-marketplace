@@ -535,7 +535,8 @@ export const reprintSummary = (directory: string, kind: Session['kind']): void =
 
 /**
  * Hands a value to the steps that follow in a job of GitHub Actions, which is how a workflow
- * tells whether there is anything left for Claude to do. Does nothing anywhere else.
+ * tells whether there is anything left to do, for Claude or for another workflow. Does
+ * nothing anywhere else.
  */
 export const setOutput = (name: string, value: string): void => {
   const file = process.env['GITHUB_OUTPUT'];

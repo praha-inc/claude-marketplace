@@ -324,14 +324,18 @@ jobs:
       contents: read
     steps:
       # The same steps as in the workflow above, up to and including "Publish", except that
-      # publish.ts is told which pull request the run is about, with the branch from the event:
+      # the step has an id for the next one to read, and publish.ts is told which pull request
+      # the run is about, with the branch from the event:
+      #   id: publish
       #   env:
       #     HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
       #   run: node .../publish.ts "${RUNNER_TEMP}/dependency-updater" --pull-request "${HEAD_BRANCH}"
       # Add --no-automerge to have every fix wait for a person.
 
-      # Rebuilds the group without the dependencies that were just isolated.
+      # Rebuilds the group without the dependencies that were just isolated. A fix that took
+      # none out of a group, such as one added to an isolated pull request, changes no group.
       - name: Update the groups
+        if: steps.publish.outputs.update-needed == 'true'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: gh workflow run "Update dependencies"
@@ -341,6 +345,7 @@ jobs:
 - Here the package manager is allowed as a whole, and so is git, because the skill installs the dependencies and runs the checks that failed. If a check needs more, such as a database, start it in a step before Claude. A check that cannot run in the job is judged from its log alone.
 - The checks that count are the ones the base branch requires, by a branch protection rule or a ruleset, because those are what keeps the pull request from being merged. A check that is not required starts no fix when it fails, and holds none back while it runs. There is nothing to configure: GitHub says of each check whether it is required. Where the base branch requires none, all of them count.
 - When several workflows with required checks run on a pull request, each failure starts this workflow, and the step that reads the state stops until the last of those checks has finished. Claude is not started for those runs, and nothing is published. So the run that looks into a failure is the one the last workflow starts: list every workflow with a required check under `workflow_run`, and where one of them can still run after another has failed, start this workflow when it completes, whatever its conclusion.
+- `publish.ts` gives its step the output `update-needed`: `true` when the fix took a dependency out of its group, and `false` after anything else, such as a fix added to an isolated pull request, a rerun, or a hand-over. The update is only started for the first, because nothing else changes what a group holds.
 - A workflow started by `workflow_run` is always the version on the default branch.
 
 ## How it works

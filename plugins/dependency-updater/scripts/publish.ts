@@ -12,6 +12,10 @@
  * With `--dry-run`, the commits are built, which shows that the patches apply, and what
  * would be done is printed. Nothing is pushed and nothing on GitHub is changed.
  *
+ * In a workflow, the step gets the output `update-needed`: `true` when a `fix` session took
+ * a dependency out of its group, which the `update` skill then has to rebuild without it,
+ * and `false` otherwise.
+ *
  * The session may come from a job that ran code of the dependencies it updates, so it is
  * not taken at its word. What it cannot be trusted with is decided from the options of this
  * script, from GitHub and from the commits themselves:
@@ -79,6 +83,7 @@ import {
   readSession,
   rewritesDeclaration,
   run,
+  setOutput,
   slug,
   tokenAccount,
   updateKey,
@@ -892,16 +897,28 @@ const publish = (context: Context, action: Action): Outcome => {
 };
 
 /**
+ * The isolated pull requests a `fix` session opened in this run: each took updates out of
+ * the pull request the session is about. An `update` session opens isolated pull requests
+ * too, when it rebuilds one, and that takes nothing out of a group.
+ */
+const isolatedByFix = (context: Context, outcomes: Outcome[]): OpenAction[] => {
+  if (context.dryRun || context.about === null) {
+    return [];
+  }
+  return context.session.actions.filter((action): action is OpenAction => {
+    return action.type === 'open' && action.kind === 'isolated'
+      && outcomes.some((outcome) => outcome.action === action.id && outcome.result === 'done' && outcome.url !== undefined);
+  });
+};
+
+/**
  * Says on the group a `fix` session was about which of its updates were taken out, and
  * where to. The group itself is rebuilt without them by the next `update` run, which
  * finds the isolated pull requests open.
  */
 const reportIsolation = (context: Context, outcomes: Outcome[]): void => {
-  const isolated = context.session.actions.filter((action): action is OpenAction => {
-    return action.type === 'open' && action.kind === 'isolated'
-      && outcomes.some((outcome) => outcome.action === action.id && outcome.result === 'done' && outcome.url !== undefined);
-  });
-  if (context.dryRun || context.about === null || isolated.length === 0) {
+  const isolated = isolatedByFix(context, outcomes);
+  if (context.about === null || isolated.length === 0) {
     return;
   }
   // Which pull request, and whether it is a group, is not for the session to say.
@@ -1048,6 +1065,9 @@ const main = (): number => {
         outcomes.push(outcome(action, 'failed', errorMessage(error)));
       }
     }
+    // A group is what the `update` skill builds, so a workflow that fixes starts it when a
+    // dependency left its group, and has no reason to after anything else a fix does.
+    setOutput('update-needed', String(0 < isolatedByFix(context, outcomes).length));
     try {
       reportIsolation(context, outcomes);
     } catch (error) {

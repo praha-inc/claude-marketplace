@@ -10,8 +10,8 @@
  *
  * - `begin` creates the worktree: at the base branch for an action that opens a pull
  *   request, and at the head of the pull request for one that fixes it. For a group with
- *   updates to review, it reads what changed in them between the two versions, and writes
- *   the file the review is given.
+ *   updates to review, it reads what changed in them between the two versions, splits the
+ *   review into units, and writes the file each unit is given.
  * - `verify` checks that the updates of an `open` action were applied, by asking Renovate
  *   again in the worktree: an update that was applied is no longer reported. For a group it
  *   also checks that its updates were reviewed, which review.ts records, and that none the
@@ -27,7 +27,7 @@
  * The two patches become two commits, so that a reviewer can read the fix apart from the
  * update it belongs to.
  */
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -44,9 +44,11 @@ import {
   removeWorktree,
   rewritesDeclaration,
   run,
+  slug,
   updateKey,
   writeSession,
 } from './shared.ts';
+import { reviewUnits } from './units.ts';
 
 import type { Changes } from './changes.ts';
 import type { Action, FixAction, OpenAction, Session } from './shared.ts';
@@ -99,7 +101,7 @@ const stagedPatch = (worktree: string): string => {
 };
 
 const begin = async (directory: string, session: Session, action: OpenAction | FixAction): Promise<number> => {
-  const { worktree, review: reviewFile, changes: changesDirectory } = actionFiles(directory, action.id);
+  const { worktree, review: reviewDirectory, changes: changesDirectory } = actionFiles(directory, action.id);
   if (existsSync(worktree)) {
     process.stderr.write(`The action ${action.id} was already begun in ${worktree}. Go on there, or abandon it first.\n`);
     return 1;
@@ -111,9 +113,11 @@ const begin = async (directory: string, session: Session, action: OpenAction | F
   }
   git(['worktree', 'add', '--detach', worktree, start]);
 
-  // What whoever reviews the group is handed, so that its updates need not be retold: the
-  // updates, which of them to look at, and what changed in those between the two versions.
+  // What whoever reviews the group is handed, so that its updates need not be retold: a file
+  // for each unit of the review, with the updates to look at, what changed in them between
+  // the two versions, and the other updates of the group in a few words.
   const toReview = action.type === 'open' ? namesToReview(action) : [];
+  const reviews: { file: string; dependencies: string[]; closely: boolean }[] = [];
   if (action.type === 'open' && 0 < toReview.length) {
     let changes: Changes[] | string;
     try {
@@ -122,7 +126,26 @@ const begin = async (directory: string, session: Session, action: OpenAction | F
       // A review without the changes still looks at the repository.
       changes = `What changed could not be read: ${errorMessage(error)}`;
     }
-    writeFileSync(reviewFile, `${JSON.stringify({ toReview, updates: action.updates, changes }, null, 2)}\n`);
+    rmSync(reviewDirectory, { recursive: true, force: true });
+    mkdirSync(reviewDirectory, { recursive: true });
+    for (const [index, unit] of reviewUnits(action.updates, toReview).entries()) {
+      const file = path.join(reviewDirectory, `${String(index + 1).padStart(2, '0')}-${slug(unit.label)}.json`);
+      const names = new Set(unit.names);
+      writeFileSync(file, `${JSON.stringify({
+        toReview: unit.names,
+        closely: unit.closely,
+        updates: action.updates.filter((update) => names.has(update.depName)),
+        others: action.updates.filter((update) => !names.has(update.depName)).map((update) => ({
+          depName: update.depName,
+          packageFile: update.packageFile,
+          currentValue: update.currentValue,
+          newValue: update.newValue,
+          updateType: update.updateType,
+        })),
+        changes: typeof changes === 'string' ? changes : changes.filter((entry) => names.has(entry.depName)),
+      }, null, 2)}\n`);
+      reviews.push({ file, dependencies: unit.names, closely: unit.closely });
+    }
   }
 
   print({
@@ -132,8 +155,8 @@ const begin = async (directory: string, session: Session, action: OpenAction | F
     ...(action.type === 'open'
       ? { kind: action.kind, branch: action.branch, title: action.title, updates: action.updates }
       : { pullRequest: action.pullRequest, branch: action.branch }),
-    // The dependencies of a group to look at before anything is applied, and the file that names them with the updates.
-    ...(0 < toReview.length ? { toReview, reviewFile } : {}),
+    // The dependencies of a group to look at before anything is applied, and the units they are reviewed in, each with its file.
+    ...(0 < toReview.length ? { toReview, reviews } : {}),
   });
   return 0;
 };

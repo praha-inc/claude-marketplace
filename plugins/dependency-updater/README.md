@@ -357,7 +357,7 @@ jobs:
 ### Updating
 
 1. **Plan**: A script runs Renovate on the base branch and reads the branches it would create, with their updates and settings. It compares them with the pull requests this plugin has open and decides what to do for each group.
-2. **Review**: For each group, a script reads what changed in the updates that are new to it, from the release notes of the dependencies. The `reviewer` agent looks at those updates, in the repository and in the notes, and names the ones that should not be merged as they are. Claude takes those out, and each gets a pull request of its own.
+2. **Review**: For each group, a script reads what changed in the updates that are new to it, from the release notes of the dependencies, and splits them into units. A `reviewer` agent for each unit looks at its updates, in the repository and in the notes, and names the ones that should not be merged as they are. Claude takes those out, and each gets a pull request of its own.
 3. **Apply**: For each group, Claude changes the declarations in a git worktree, and updates the lock file with the package manager, without installing anything.
 4. **Verify**: A script runs Renovate again in the worktree. An update that was applied is no longer reported, so one that is still there was not applied correctly. It also refuses a group whose updates were not reviewed, and one in which an update that was held back is applied all the same.
 5. **Publish**: A script builds the commit, pushes the branch, and creates or updates the pull request with the title and labels Renovate gave it. It turns on auto-merge where the configuration says so.
@@ -384,7 +384,13 @@ The checks of a pull request say whether what they cover still works. They do no
 
 An update of type `major`, one within a version `0.x`, and one of what the code runs on or is built with, such as a runtime, a base image or a compiler, is looked at closely: the notes of each major version it passes are read in full, and your code is searched for what they say has changed. For a patch or a minor update of a library, the notes are searched for the words a break is announced with.
 
-The look is that of the `reviewer` agent, which is given the worktree, the list of updates and the release notes, and has tools to read and to search and none to change or run anything. It keeps what it reads out of the session that applies the updates, which matters for a group of many. Allow the `Agent` tool in the workflow for it, as above. Where it cannot be started, Claude does the review itself, by the reasons that your repository alone decides, and without the release notes.
+The look is that of the `reviewer` agent, which is given the worktree, the updates and the release notes, and has tools to read and to search and none to change or run anything. It keeps what it reads out of the session that applies the updates. A group is not looked at by one agent: a script splits its updates into units, and each unit gets an agent of its own, all at the same time.
+
+- A dependency whose update can break the code that uses it, which is a major update, or a minor one before version 1, gets a unit of its own, with the packages that are released from the same repository. Its agent reads those release notes and nothing else.
+- The rest is put together by package manager and by the part of the repository it is declared in, such as `apps/web` and `apps/api`, up to twenty dependencies in a unit. A part with fewer than five joins another.
+- Claude gives several units to one agent where their dependencies have to be judged as one, going by their names: a runtime and its types, or packages that have to match. Every agent is also given the other updates of the group in a few words, and names what has to be held together with what it holds.
+
+Allow the `Agent` tool in the workflow for it, as above. Where it cannot be started, Claude does the review itself, by the reasons that your repository alone decides, and without the release notes.
 
 A dependency that is held back is taken out of its group, and gets a pull request of its own that holds its update and nothing else. Dependencies that state the same thing, such as a runtime and its types, are held back together, in one pull request. Its description says what was found and where: the places that state the old version, or the change the release notes name with each place in your code that uses it and what would have to change there. It never merges on its own, and it is an isolated pull request in every other way: see [An isolated dependency](#an-isolated-dependency). Push the changes the update needs to it and merge it, or close it to turn that version down. The rest of the group goes on without it.
 

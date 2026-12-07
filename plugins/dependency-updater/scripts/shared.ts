@@ -606,8 +606,8 @@ export const actionFiles = (directory: string, id: string): { patch: string; fix
     // What an isolated pull request holds besides its update, to put back when it is rebuilt.
     carried: path.join(directory, `${id}.carried.patch`),
     notes: path.join(directory, `${id}.notes.md`),
-    // What the review of a group is given: its updates, and which of them to look at.
-    review: path.join(directory, `${id}.review.json`),
+    // The directory of what the review of a group is given: a file for each part of it, with the updates to look at.
+    review: path.join(directory, `${id}.review`),
     // The directory of what changed in the dependencies the review looks at, as their maintainers describe it.
     changes: path.join(directory, `${id}.changes`),
     worktree: path.join(directory, 'worktrees', id),

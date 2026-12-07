@@ -425,8 +425,13 @@ const renderBody = (marker: Marker, notes: string): string => {
     : 'It does not merge on its own.';
   let introduction = `This pull request updates ${marker.updates.length === 1 ? 'one dependency' : `${marker.updates.length} dependencies`}.`;
   if (marker.kind === 'isolated') {
+    // One hold can take several dependencies that state the same thing.
+    const several = 1 < new Set(marker.updates.map((update) => update.depName)).size;
+    const heldBack = several
+      ? 'These updates were held back when the updates of their group were reviewed, so they were taken out of the group for a person to decide about: the reason is below.'
+      : 'This update was held back when the updates of its group were reviewed, so it was taken out of the group for a person to decide about: the reason is below.';
     introduction = marker.held === true
-      ? `This update was held back when the updates of its group were reviewed, so it was taken out of the group for a person to decide about: the reason is below. ${merging} It is not moved to newer versions.`
+      ? `${heldBack} ${merging} It is not moved to newer versions.`
       : `This update did not pass the checks together with the other updates of its group, so it was taken out of the group. ${merging} It is not moved to newer versions.`;
   }
   const footer = marker.kind === 'group'

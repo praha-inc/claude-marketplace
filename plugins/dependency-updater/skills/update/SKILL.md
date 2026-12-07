@@ -77,7 +77,7 @@ Name each dependency to hold as its `depName`. Every update of it in the group i
 
 The script prints the `updates` that are left, which are the ones you apply, and under `held` one new action for each `--hold`, with its `id` and a `notesFile`.
 
-For each held action, write into its `notesFile` why its updates are held back: what you found, where, with the path and the line of each place, and what would have to be decided or changed before the update can go in. It becomes the description of the pull request, so write it for the person who decides, in the language of the repository's pull requests.
+For each held action, write into its `notesFile` why its updates are held back: what you found, where, with the path and the line of each place, and what would have to be decided or changed before the update can go in. It becomes the description of the pull request, so write it for the person who decides, in the language the repository's pull requests are written in. Where you cannot read those, as in a job that may not ask GitHub, go by the language of the repository itself: its README, its comments and its documents.
 
 A held action is an action of type `open` and kind `isolated`: prepare it like the others, after the group, with `begin`, the update, `verify` and `end`. It needs no review, and `end` refuses it without its notes. Apply the update there and nothing else: do not make the other places follow. Its pull request never merges on its own, and while it is open the dependency stays out of its group. Closing it without merging turns that version down for good.
 

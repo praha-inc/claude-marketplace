@@ -46,6 +46,7 @@ import {
   run,
   SESSION_DIRECTORY_PREFIX,
   setOutput,
+  sleep,
   strangerNote,
   writeSession,
 } from './shared.ts';
@@ -65,29 +66,73 @@ type PullRequest = {
 
 const FIELDS = 'number,url,state,body,author,headRefName,headRefOid,baseRefName';
 
+/** How often the logs are asked for, and how long to wait before asking again. */
+const LOG_ROUNDS = 3;
+const LOG_WAIT = 15_000;
+
+const JOB = /\/job\/(\d+)/;
+
+type SavedLog = { file: string; problem: null } | { file: null; problem: string };
+
+/** What a command says went wrong, short enough for the summary. */
+const problemOf = (result: { status: number; stderr: string }): string => {
+  const said = result.stderr.trim().replaceAll(/\s+/g, ' ').slice(0, 300);
+  return result.status === 0 ? 'Nothing was printed.' : said || `Exited with ${result.status}.`;
+};
+
+/** Saves what a gh command prints to a file, when it prints anything. */
+const saveOutput = (file: string, args: string[]): SavedLog => {
+  const result = run('gh', args);
+  if (result.status !== 0 || result.stdout.trim() === '') {
+    return { file: null, problem: `gh ${args.join(' ')}: ${problemOf(result)}` };
+  }
+  writeFileSync(file, result.stdout);
+  return { file, problem: null };
+};
+
 /**
- * Saves the log of the failed steps of each workflow run, once for each run, and notes the
- * file on the checks of that run. A log that cannot be read leaves the check without one.
+ * The whole log of one job, which GitHub serves apart from the log of its run. A log has
+ * colours in it, and a gh that refuses to print those names the option that makes it.
  */
-const saveLogs = (directory: string, checks: FailingCheck[]): void => {
+const saveJobLog = (file: string, repository: string, job: string): SavedLog => {
+  const args = ['api', `repos/${repository}/actions/jobs/${job}/logs`];
+  const saved = saveOutput(file, args);
+  return saved.file === null && saved.problem.includes('--allow-escape-sequences')
+    ? saveOutput(file, [...args, '--allow-escape-sequences'])
+    : saved;
+};
+
+/**
+ * Saves the log of each failed check and notes the file on the check: the failed steps of
+ * its workflow run, once for each run, or else the whole log of its job. Right after a run
+ * ended GitHub may not serve its log yet, so a log that cannot be read is asked for again.
+ * A check that is still without one says why in `logProblem`.
+ */
+const saveLogs = (directory: string, repository: string, checks: FailingCheck[]): void => {
   const logs = path.join(directory, 'logs');
   mkdirSync(logs, { recursive: true });
-  const saved = new Map<number, string | null>();
-  for (const check of checks) {
-    if (check.run === null) {
-      continue;
+  for (let round = 0; round < LOG_ROUNDS; round += 1) {
+    const waiting = checks.filter((check) => check.run !== null && check.logFile === null);
+    if (waiting.length === 0) {
+      return;
     }
-    if (!saved.has(check.run)) {
-      const result = run('gh', ['run', 'view', String(check.run), '--log-failed']);
-      const file = path.join(logs, `run-${check.run}.log`);
-      if (result.status === 0 && result.stdout.trim() !== '') {
-        writeFileSync(file, result.stdout);
-        saved.set(check.run, file);
+    if (0 < round) {
+      sleep(LOG_WAIT);
+    }
+    const ofRuns = new Map<number, SavedLog>();
+    for (const check of waiting) {
+      const runId = check.run ?? 0;
+      const ofRun = ofRuns.get(runId) ?? saveOutput(path.join(logs, `run-${runId}.log`), ['run', 'view', String(runId), '--log-failed']);
+      ofRuns.set(runId, ofRun);
+      const job = JOB.exec(check.url ?? '')?.[1];
+      const saved = ofRun.file !== null || job === undefined ? ofRun : saveJobLog(path.join(logs, `job-${job}.log`), repository, job);
+      check.logFile = saved.file;
+      if (saved.file === null) {
+        check.logProblem = [...new Set([ofRun.problem, saved.problem])].filter((problem) => problem !== null).join(' ');
       } else {
-        saved.set(check.run, null);
+        delete check.logProblem;
       }
     }
-    check.logFile = saved.get(check.run) ?? null;
   }
 };
 
@@ -174,6 +219,10 @@ const main = (): number => {
     if (comments.some((comment) => comment.includes(COMMENT_MARKERS.handOver(pullRequest.headRefOid)))) {
       return stop('The pull request was already handed over to a person.', pullRequest);
     }
+    // Checks of more than one workflow end on the same commit, and each of them starts a session.
+    if (comments.some((comment) => comment.includes(COMMENT_MARKERS.isolate(pullRequest.headRefOid)))) {
+      return stop('Updates were already taken out of the pull request as it is now. It is rebuilt without them the next time the dependencies are updated.', pullRequest);
+    }
 
     const fixAttempts = comments.filter((comment) => comment.includes(COMMENT_MARKERS.fix)).length;
     // Held back until the code is changed, which was not tried yet. A hand-over counts as a try,
@@ -196,7 +245,7 @@ const main = (): number => {
       ? mkdtempSync(path.join(tmpdir(), SESSION_DIRECTORY_PREFIX))
       : path.resolve(values.output);
     mkdirSync(directory, { recursive: true });
-    saveLogs(directory, failingChecks);
+    saveLogs(directory, repository.name, failingChecks);
     // What the review found, as the description of the pull request says it.
     const findingsFile = path.join(directory, 'findings.md');
     if (awaitsFix) {

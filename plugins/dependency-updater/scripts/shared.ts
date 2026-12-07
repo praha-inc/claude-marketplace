@@ -155,6 +155,8 @@ export type FailingCheck = {
   run: number | null;
   /** The file the log of the failed steps was saved to, or null when it could not be read. */
   logFile: string | null;
+  /** Why no log was saved, when none was although the check is one of GitHub Actions. */
+  logProblem?: string | undefined;
 };
 
 export type SessionPullRequest = {
@@ -232,7 +234,8 @@ const HAND_OVER_START = '<!-- dependency-updater:hand-over ';
 
 export const COMMENT_MARKERS = {
   fix: '<!-- dependency-updater:attempt:fix -->',
-  isolate: '<!-- dependency-updater:attempt:isolate -->',
+  /** Names the commit the updates were taken out of, so that it is not looked at again. */
+  isolate: (head: string): string => `<!-- dependency-updater:attempt:isolate ${head} -->`,
   handOver: (head: string): string => `${HAND_OVER_START}${head} -->`,
   /** What every hand-over starts with, whichever commit it was written for. */
   handOverStart: HAND_OVER_START,
@@ -580,7 +583,7 @@ export const writeSession = (directory: string, session: Session): void => {
   renameSync(temporary, sessionFile(directory));
 };
 
-const sleep = (milliseconds: number): void => {
+export const sleep = (milliseconds: number): void => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 };
 
@@ -685,6 +688,76 @@ export const setOutput = (name: string, value: string): void => {
   if (file !== undefined && file !== '') {
     appendFileSync(file, `${name}=${value}\n`);
   }
+};
+
+/** The submodules a tree declares, as its `.gitmodules` file names them. */
+const declaredSubmodules = (tree: string): { name: string; path: string }[] => {
+  if (!existsSync(path.join(tree, '.gitmodules'))) {
+    return [];
+  }
+  // Each entry is a key, a line break and its value, and ends with NUL. Nothing is printed when no submodule is declared.
+  const listed = run('git', ['config', '--file', '.gitmodules', '--null', '--get-regexp', String.raw`^submodule\..*\.path$`], { cwd: tree });
+  return listed.stdout.split('\0').flatMap((entry) => {
+    const end = entry.indexOf('\n');
+    if (end === -1) {
+      return [];
+    }
+    return [{ name: entry.slice('submodule.'.length, end - '.path'.length), path: entry.slice(end + 1) }];
+  });
+};
+
+/**
+ * Checks out, in a worktree, the submodules that the checkout it belongs to has checked
+ * out, and returns the paths of the ones that could not be: git leaves the submodules of a
+ * new worktree empty. Each is cloned from the checkout, on this machine, so that nothing
+ * is asked of the remote it comes from, which may need a credential that is not kept.
+ * A submodule the checkout does not have is not fetched here either.
+ */
+const checkOutSubmodules = (checkout: string, worktree: string): string[] => {
+  const missing: string[] = [];
+  for (const submodule of declaredSubmodules(worktree)) {
+    const source = path.join(checkout, submodule.path);
+    if (!existsSync(path.join(source, '.git'))) {
+      continue;
+    }
+    // Set for this command only, after whatever the environment already sets this way: the
+    // address of the submodule in the configuration of the repository stays as it is.
+    const first = Number(process.env['GIT_CONFIG_COUNT'] ?? '0') || 0;
+    const updated = run('git', ['submodule', 'update', '--init', '--', submodule.path], {
+      cwd: worktree,
+      env: {
+        ...process.env,
+        GIT_CONFIG_COUNT: String(first + 2),
+        [`GIT_CONFIG_KEY_${first}`]: `submodule.${submodule.name}.url`,
+        [`GIT_CONFIG_VALUE_${first}`]: source,
+        // git does not clone a submodule from a path unless it is told that it may.
+        [`GIT_CONFIG_KEY_${first + 1}`]: 'protocol.file.allow',
+        [`GIT_CONFIG_VALUE_${first + 1}`]: 'always',
+      },
+    });
+    if (updated.status === 0) {
+      const nested = checkOutSubmodules(source, path.join(worktree, submodule.path));
+      missing.push(...nested.map((inner) => `${submodule.path}/${inner}`));
+    } else {
+      // For example when the worktree is at a commit of the submodule the checkout does not have.
+      // What the attempt left in the directory is removed: a submodule at another commit would count as a change of the worktree.
+      const target = path.join(worktree, submodule.path);
+      rmSync(target, { recursive: true, force: true });
+      mkdirSync(target, { recursive: true });
+      missing.push(submodule.path);
+    }
+  }
+  return missing;
+};
+
+/**
+ * Creates a worktree at a commit, with the submodules the checkout has, for the code of the
+ * project to be run in. Returns the paths of the submodules that are left empty although
+ * the checkout has them.
+ */
+export const addWorktree = (worktree: string, start: string): string[] => {
+  git(['worktree', 'add', '--detach', worktree, start]);
+  return checkOutSubmodules(git(['rev-parse', '--show-toplevel']), worktree);
 };
 
 /** Removes the worktree of an action, if there is one. */

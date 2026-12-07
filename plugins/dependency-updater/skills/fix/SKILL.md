@@ -28,13 +28,13 @@ Pass `--output` and `--base` on when they were given with the command, and do no
 
 The script prints JSON with a `decision`:
 
-- `stop`, with a `reason`: there is nothing to do, for example because the pull request is not one of this plugin, someone else pushed to it, a check its base branch requires is still running, none of those failed, or it was already handed to a person. Say the reason and stop.
+- `stop`, with a `reason`: there is nothing to do, for example because the pull request is not one of this plugin, someone else pushed to it, a check its base branch requires is still running, none of those failed, it was already handed to a person, or updates were already taken out of it as it is now. Say the reason and stop.
 - `proceed`, with:
   - `sessionDirectory`: the directory of this session, which every later command takes.
   - `publish`: `skill` when you publish the result in step 5, `caller` when something else does.
   - `pullRequest`: its `kind` (`group` or `isolated`), `head` and `baseSha`, and `automerge`: whether the Renovate configuration lets the group merge on its own.
   - `updates`: the updates it holds.
-  - `failingChecks`: each with its `name` and the `logFile` its failed steps were saved to. These are the checks the base branch requires, or all of them where it requires none. A check that is not listed is not yours to fix, even when it failed. The list is empty when the pull request is fixed although its checks pass.
+  - `failingChecks`: each with its `name` and the `logFile` its failed steps were saved to, or the whole log of its job where that is all GitHub gave. A `logFile` of `null` means that no log could be fetched, and `logProblem` says why: what you know of that check is then what running it shows. These are the checks the base branch requires, or all of them where it requires none. A check that is not listed is not yours to fix, even when it failed. The list is empty when the pull request is fixed although its checks pass.
   - `awaitsFix`, only for an update that was held back until the code is changed, to which no fix was pushed yet and which was not handed over: its `findingsFile` holds what the review found, as the description of the pull request says it.
   - `allowed`: which decisions step 3 accepts, and `fixAttempts`: how many fixes were pushed so far.
 
@@ -46,8 +46,10 @@ Reproduce the failure where you can, because a log shows that a check failed, an
 
 ```sh
 git fetch origin <branch>
-git worktree add --detach <sessionDirectory>/worktrees/investigate <head>
+node "${CLAUDE_SKILL_DIR}/../../scripts/worktree.ts" <sessionDirectory>/worktrees/investigate <head>
 ```
+
+The script creates the worktree and checks out in it the submodules that the checkout has, which git leaves empty in a new worktree. When it prints `missingSubmodules`, those could not be checked out and are empty: a check that reads them cannot run there, and neither can one that needs a submodule the checkout does not have. Say so in the notes when that is what kept you from reproducing a failure, so that whoever set the job up can give it the submodule.
 
 Install the dependencies there the way the project does, and run the checks that failed, as its CI workflows and scripts define them. Remove the worktree when you are done with it: `git worktree remove --force <sessionDirectory>/worktrees/investigate`.
 
@@ -99,7 +101,7 @@ For every action with `"status": "pending"`, one after another.
 node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" begin <sessionDirectory> <id>
 ```
 
-It creates a worktree and prints its path: at the base branch for an action of type `open`, and at the head of the pull request for one of type `fix`. Make every change inside that worktree.
+It creates a worktree and prints its path: at the base branch for an action of type `open`, and at the head of the pull request for one of type `fix`. It has the submodules of the checkout, and names the ones it could not check out as `missingSubmodules`, as in step 2. Make every change inside that worktree.
 
 ### Apply the update (type `open` only)
 

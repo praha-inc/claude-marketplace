@@ -897,7 +897,7 @@ const reportIsolation = (context: Context, outcomes: Outcome[]): void => {
     'These updates did not pass the checks, so each was moved to a pull request of its own:',
     lines.join('\n'),
     'This pull request is rebuilt without them the next time the dependencies are updated.',
-    COMMENT_MARKERS.isolate,
+    COMMENT_MARKERS.isolate(source.headRefOid),
   ].join('\n\n'));
 };
 

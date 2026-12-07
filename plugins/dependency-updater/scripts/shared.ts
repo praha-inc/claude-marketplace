@@ -8,7 +8,7 @@
  * markers in its comments.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
@@ -30,7 +30,9 @@ export type Update = {
 
 /**
  * `group` holds the updates Renovate puts on one branch. `isolated` holds one dependency
- * that broke the checks of a group, together with the changes that make it pass.
+ * that was taken out of a group: because it broke the checks of the group, together with
+ * the changes that make it pass, or because the review of the group held it back for a
+ * person to decide.
  */
 export type PullRequestKind = 'group' | 'isolated';
 
@@ -45,6 +47,21 @@ export type Marker = {
   updates: Update[];
   /** The commit this plugin pushed last. A head that differs means someone else pushed. */
   head: string;
+  /** For a group: its updates were looked at one by one before they were applied. */
+  reviewed?: boolean;
+  /** For an isolated pull request: the review of its group held the update back. */
+  held?: boolean;
+};
+
+/** The look each update of a group gets before it is applied, which review.ts records. */
+export type Review = {
+  /** Whether the result was recorded. `verify` waits for it. */
+  done: boolean;
+  /**
+   * The keys of the updates to look at: the ones the pull request of the group did not hold
+   * when it was last reviewed.
+   */
+  pending: string[];
 };
 
 export type ActionStatus = 'pending' | 'prepared' | 'failed';
@@ -72,6 +89,15 @@ export type OpenAction = ActionBase & {
    * for one, and by plan.ts when it rebuilds an isolated pull request that had such a commit.
    */
   fixMessage: string | null;
+  /** For a group of an `update` session: the review of its updates. */
+  review?: Review;
+  /**
+   * For a group: the keys of the updates its review took out. They are not applied with
+   * the group, which `verify` checks.
+   */
+  withheld?: string[];
+  /** For an isolated pull request: the review of its group held the update back. */
+  held?: boolean;
 };
 
 /** Add a commit to the branch of an isolated pull request. */
@@ -545,6 +571,15 @@ export const setOutput = (name: string, value: string): void => {
   }
 };
 
+/** Removes the worktree of an action, if there is one. */
+export const removeWorktree = (worktree: string): void => {
+  // A worktree that git no longer knows is removed as a directory instead.
+  if (existsSync(worktree) && run('git', ['worktree', 'remove', '--force', worktree]).status !== 0) {
+    rmSync(worktree, { recursive: true, force: true });
+    run('git', ['worktree', 'prune']);
+  }
+};
+
 export const isDirectory = (target: string): boolean => {
   // Not followed when it is a link: the scripts write into the directory.
   return lstatSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
@@ -588,6 +623,15 @@ export const withSemanticPrefix = (subject: string, title: string): string => {
 /** The part of the name of a branch that the branches of the repository share, such as `deps/`, or nothing. */
 export const branchPrefix = (branch: string): string => {
   return branch.slice(0, branch.indexOf('/') + 1);
+};
+
+/** The names of the dependencies of a group that its review has to look at, or none when it is done. */
+export const namesToReview = (action: OpenAction): string[] => {
+  if (action.review === undefined || action.review.done) {
+    return [];
+  }
+  const pending = new Set(action.review.pending);
+  return [...new Set(action.updates.filter((update) => pending.has(updateKey(update))).map((update) => update.depName))];
 };
 
 export const errorMessage = (error: unknown): string => {

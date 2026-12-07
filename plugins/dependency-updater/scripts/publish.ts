@@ -41,6 +41,8 @@
  * - A pull request an action names is only acted on when it goes into the base branch.
  * - The branches are built on the commit the session began on, which is refused when the
  *   files under `.github/` of the base branch have changed since.
+ * - An update the review of a group held back gets a pull request of its own that never
+ *   merges on its own: an isolated pull request an `update` session opens holds no fix.
  * - A pull request only merges on its own when its commit changes lock files and, in the
  *   files its updates are declared in, versions and nothing else. Anything more waits for a
  *   person. `--no-automerge` turns merging on its own off for the whole session.
@@ -421,9 +423,12 @@ const renderBody = (marker: Marker, notes: string): string => {
   const merging = marker.automerge
     ? 'It merges on its own once its checks pass, as the Renovate configuration lets its group: the change that makes it pass was judged fit for that when it was made.'
     : 'It does not merge on its own.';
-  const introduction = marker.kind === 'group'
-    ? `This pull request updates ${marker.updates.length === 1 ? 'one dependency' : `${marker.updates.length} dependencies`}.`
-    : `This update did not pass the checks together with the other updates of its group, so it was taken out of the group. ${merging} It is not moved to newer versions.`;
+  let introduction = `This pull request updates ${marker.updates.length === 1 ? 'one dependency' : `${marker.updates.length} dependencies`}.`;
+  if (marker.kind === 'isolated') {
+    introduction = marker.held === true
+      ? `This update was held back when the updates of its group were reviewed, so it was taken out of the group for a person to decide about: the reason is below. ${merging} It is not moved to newer versions.`
+      : `This update did not pass the checks together with the other updates of its group, so it was taken out of the group. ${merging} It is not moved to newer versions.`;
+  }
   const footer = marker.kind === 'group'
     ? 'The branch is rebuilt when the updates of the group change. A commit pushed to it by someone else stops that.'
     : 'While this pull request is open, the dependency stays out of its group. Closing it without merging keeps this version out for good. The branch is rebuilt when it conflicts with the base branch. A commit pushed to it by someone else stops that.';
@@ -610,6 +615,9 @@ const open = (context: Context, action: OpenAction): Outcome => {
   // What the branch holds now, and whether it may be replaced.
   const current = remoteHead(branch);
   let existing: PullRequest | null = null;
+  // Only the review of an `update` session holds an update back. A pull request that is
+  // rebuilt stays what it was.
+  let held = context.about === null && action.kind === 'isolated' && action.held === true;
   if (action.pullRequest === null) {
     const reason = current === null ? null : whyNotReplaceable(context, branch, current);
     if (reason !== null) {
@@ -621,6 +629,7 @@ const open = (context: Context, action: OpenAction): Outcome => {
       return outcome(action, 'skipped', own);
     }
     existing = own.pullRequest;
+    held = held || (action.kind === 'isolated' && own.marker.held === true);
     if (existing.headRefName !== branch) {
       return outcome(action, 'skipped', `#${existing.number} is not a pull request from the branch ${branch}.`);
     }
@@ -674,7 +683,19 @@ const open = (context: Context, action: OpenAction): Outcome => {
   const lease = current === null ? [] : [`--force-with-lease=refs/heads/${branch}:${current}`];
   git(['push', '--quiet', ...lease, 'origin', `${head}:refs/heads/${branch}`]);
 
-  const marker: Marker = { version: 1, kind: action.kind, branch, title, labels, automerge, updates: updates, head };
+  const marker: Marker = {
+    version: 1,
+    kind: action.kind,
+    branch,
+    title,
+    labels,
+    automerge,
+    updates: updates,
+    head,
+    // What a later run reads to tell which updates of the group were looked at before.
+    ...(action.kind === 'group' && action.review?.done === true ? { reviewed: true } : {}),
+    ...(held ? { held: true } : {}),
+  };
   const notes = readNotes(context, action.id) || (existing === null ? '' : notesOf(existing.body));
   const body = withMarker(renderBody(marker, notes), marker);
   let pullRequest: PullRequest;

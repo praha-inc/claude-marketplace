@@ -59,6 +59,9 @@ const sameUpdates = (marker: Marker, updates: Update[]): boolean => {
  *   version was closed without merging, which is how a person turns an update down.
  * - A group is left alone when someone else pushed to its branch, or when its branch
  *   belongs to something this plugin did not create.
+ * - The updates of a group are reviewed before they are applied. Those its pull request
+ *   held when it was last reviewed need no second look, and a pull request that was never
+ *   reviewed is rebuilt, so that it is.
  * - An isolated pull request is rebuilt when it conflicts with the base branch, with the
  *   same updates, and left alone when someone else pushed to it.
  */
@@ -132,6 +135,7 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
         updates,
         pullRequest: null,
         fixMessage: null,
+        review: { done: false, pending: updates.map((update) => updateKey(update)) },
       });
       continue;
     }
@@ -157,13 +161,21 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
       });
       continue;
     }
-    if (!sameUpdates(marker, updates) || existing.mergeable === 'CONFLICTING') {
+    const reviewed = marker.reviewed === true;
+    if (!sameUpdates(marker, updates) || existing.mergeable === 'CONFLICTING' || !reviewed) {
+      let note = 'The updates of the group were not reviewed yet.';
+      if (!sameUpdates(marker, updates)) {
+        note = 'The updates of the group have changed.';
+      } else if (existing.mergeable === 'CONFLICTING') {
+        note = 'The branch conflicts with the base branch.';
+      }
+      const known = new Set(reviewed ? marker.updates.map((update) => updateKey(update)) : []);
       result.actions.push({
         id: nextId(),
         type: 'open',
         kind: 'group',
         status: 'pending',
-        note: sameUpdates(marker, updates) ? 'The branch conflicts with the base branch.' : 'The updates of the group have changed.',
+        note,
         branch: branch.branchName,
         title: branch.title,
         labels: branch.labels,
@@ -171,6 +183,7 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
         updates,
         pullRequest: existing.number,
         fixMessage: null,
+        review: { done: false, pending: updates.map((update) => updateKey(update)).filter((key) => !known.has(key)) },
       });
       continue;
     }
@@ -252,6 +265,7 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
       updates: marker.updates,
       pullRequest: pullRequest.number,
       fixMessage: null,
+      ...(marker.held === true ? { held: true } : {}),
     });
   }
 

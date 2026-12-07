@@ -11,9 +11,11 @@
  * - `begin` creates the worktree: at the base branch for an action that opens a pull
  *   request, and at the head of the pull request for one that fixes it.
  * - `verify` checks that the updates of an `open` action were applied, by asking Renovate
- *   again in the worktree: an update that was applied is no longer reported. The changes
- *   so far become the first patch, the one that only updates. For an isolated pull request
- *   that is rebuilt, it then puts back what the pull request held besides its update.
+ *   again in the worktree: an update that was applied is no longer reported. For a group it
+ *   also checks that its updates were reviewed, which review.ts records, and that none the
+ *   review took out was applied all the same. The changes so far become the first patch,
+ *   the one that only updates. For an isolated pull request that is rebuilt, it then puts
+ *   back what the pull request held besides its update.
  * - `end` saves whatever was changed after that as the second patch, the one that makes the
  *   update pass, and removes the worktree. Only an isolated pull request may have one. With
  *   `--automerge` it asks for that pull request to merge on its own, which publish.ts only
@@ -23,12 +25,25 @@
  * The two patches become two commits, so that a reviewer can read the fix apart from the
  * update it belongs to.
  */
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { detect, detectedKeys, isExactVersion } from './detect.ts';
-import { actionFiles, errorMessage, findAction, git, gitRaw, readSession, rewritesDeclaration, run, updateKey, writeSession } from './shared.ts';
+import {
+  actionFiles,
+  errorMessage,
+  findAction,
+  git,
+  gitRaw,
+  namesToReview,
+  readSession,
+  removeWorktree,
+  rewritesDeclaration,
+  run,
+  updateKey,
+  writeSession,
+} from './shared.ts';
 
 import type { Action, FixAction, OpenAction, Session } from './shared.ts';
 
@@ -52,14 +67,6 @@ const print = (value: unknown): void => {
 
 const pending = (session: Session): string[] => {
   return session.actions.filter((action) => action.status === 'pending').map((action) => action.id);
-};
-
-const removeWorktree = (worktree: string): void => {
-  // A worktree that git no longer knows is removed as a directory instead.
-  if (existsSync(worktree) && run('git', ['worktree', 'remove', '--force', worktree]).status !== 0) {
-    rmSync(worktree, { recursive: true, force: true });
-    run('git', ['worktree', 'prune']);
-  }
 };
 
 /** The paths that differ from HEAD in the worktree, tracked or not. */
@@ -107,6 +114,8 @@ const begin = (directory: string, session: Session, action: OpenAction | FixActi
     ...(action.type === 'open'
       ? { kind: action.kind, branch: action.branch, title: action.title, updates: action.updates }
       : { pullRequest: action.pullRequest, branch: action.branch }),
+    // The dependencies of a group to look at before anything is applied.
+    ...(action.type === 'open' && action.review !== undefined && !action.review.done ? { toReview: namesToReview(action) } : {}),
   });
   return 0;
 };
@@ -119,6 +128,10 @@ const verify = async (directory: string, session: Session, action: OpenAction): 
   }
   if (existsSync(files.patch)) {
     process.stderr.write(`The updates of ${action.id} were already verified. What is changed now becomes its fix.\n`);
+    return 1;
+  }
+  if (action.review !== undefined && !action.review.done) {
+    process.stderr.write(`The updates of ${action.id} were not reviewed. Look at them as the skill says, then record the result with review.ts, with --hold for each dependency that is held back.\n`);
     return 1;
   }
 
@@ -142,6 +155,11 @@ const verify = async (directory: string, session: Session, action: OpenAction): 
         `Renovate still reports ${update.depName} in ${update.packageFile} as not updated to ${update.newValue ?? update.newDigest ?? ''}.`,
       );
     }
+  }
+  // What the review took out is still to be reported: it goes into a pull request of its own.
+  for (const key of (action.withheld ?? []).filter((held) => !keys.has(held))) {
+    const [, packageFile = '', depName = ''] = key.split('|');
+    problems.push(`${depName} in ${packageFile} was held back by the review, but is updated here all the same. Set its declaration back, and update the lock file again.`);
   }
   if (0 < problems.length) {
     print({ verified: false, action: action.id, problems, changedFiles: changed });
@@ -229,6 +247,11 @@ const end = (directory: string, session: Session, action: OpenAction | FixAction
   }
   if (action.type === 'fix' && changed.length === 0) {
     process.stderr.write(`Nothing is changed in ${files.worktree}. Abandon the action when there is nothing to fix.\n`);
+    return 1;
+  }
+  // The description of a pull request that waits for a decision has to say what is to be decided.
+  if (action.type === 'open' && action.held === true && (!existsSync(files.notes) || readFileSync(files.notes, 'utf8').trim() === '')) {
+    process.stderr.write(`The update of ${action.id} is held back, and ${files.notes} does not say why. Write there what a person has to decide, and where in the repository it shows.\n`);
     return 1;
   }
   // A pull request that is rebuilt keeps the subject its changes had.

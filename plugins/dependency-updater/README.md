@@ -2,6 +2,8 @@
 
 A Claude Code plugin that updates dependencies in batches. It opens one pull request for each group of updates your [Renovate](https://docs.renovatebot.com/) configuration defines, and when a group fails its checks, it moves the dependency that broke them to a pull request of its own and fixes it there, so that the rest of the group still gets merged.
 
+Before an update goes into its group, it is looked at for what the checks do not show, such as a version the repository also states in a place Renovate does not move. One that should not be merged as it is waits for you in a pull request of its own: see [An update that is held back](#an-update-that-is-held-back).
+
 Renovate is used to find the updates and to read your configuration, but not to open pull requests: it runs locally, as a command, and changes nothing. That is what lets a group lose one dependency without a change to the configuration.
 
 ## Installation
@@ -353,19 +355,41 @@ jobs:
 ### Updating
 
 1. **Plan**: A script runs Renovate on the base branch and reads the branches it would create, with their updates and settings. It compares them with the pull requests this plugin has open and decides what to do for each group.
-2. **Apply**: For each group, Claude changes the declarations in a git worktree, and updates the lock file with the package manager, without installing anything.
-3. **Verify**: A script runs Renovate again in the worktree. An update that was applied is no longer reported, so one that is still there was not applied correctly.
-4. **Publish**: A script builds the commit, pushes the branch, and creates or updates the pull request with the title and labels Renovate gave it. It turns on auto-merge where the configuration says so.
+2. **Review**: For each group, Claude looks at the updates that are new to it, and takes out the ones that should not be merged as they are. Each of those gets a pull request of its own.
+3. **Apply**: For each group, Claude changes the declarations in a git worktree, and updates the lock file with the package manager, without installing anything.
+4. **Verify**: A script runs Renovate again in the worktree. An update that was applied is no longer reported, so one that is still there was not applied correctly. It also refuses a group whose updates were not reviewed, and one in which an update that was held back is applied all the same.
+5. **Publish**: A script builds the commit, pushes the branch, and creates or updates the pull request with the title and labels Renovate gave it. It turns on auto-merge where the configuration says so.
 
 | A group's pull request | What happens |
 |------------------------|--------------|
 | does not exist | It is created. |
 | holds the same updates and does not conflict with the base branch | Nothing. |
 | holds other updates than the group has now, or conflicts | Its branch is rebuilt from the base branch. |
+| was opened before updates were reviewed | Its branch is rebuilt once, with every update reviewed. |
 | is behind a base branch that requires branches to be up to date | Its commits are moved onto the base branch. |
 | has no updates left | It is closed. |
 | has a commit pushed by someone else | It is left alone. |
 | was opened by another account than the one that publishes | It is left alone, and so is its branch. |
+
+### An update that is held back
+
+The checks of a pull request say whether an update works. They do not say whether it is complete, or whether you want it yet. So before the updates of a group are applied, each one that is new to the group is looked at, and held back when:
+
+- **The repository states the same version in a place the update does not reach.** Renovate moves the declarations it knows: the tag of an image, a line of `.tool-versions`. It does not move a version that is part of the name of an image, such as `gcr.io/distroless/nodejs24-debian13`, or the runtime of a function, such as `Runtime.NODEJS_24_X`. Applied alone, the update would leave the repository built with one version and run on another.
+- **Something the repository keeps does not accept the new version**, going by the ranges of the peer dependencies and the `engines` in the lock file.
+- **The repository says not to**: a comment next to the declaration, or the instructions of the repository, say that the version stays where it is, or what has to happen first.
+
+An update of type `major`, and one of what the code runs on or is built with, such as a runtime, a base image or a compiler, is looked at closely. A patch or a minor update of a library gets a glance.
+
+A dependency that is held back is taken out of its group, and gets a pull request of its own that holds its update and nothing else. Dependencies that state the same thing, such as a runtime and its types, are held back together, in one pull request. Its description says what was found and where. It never merges on its own, and it is an isolated pull request in every other way: see [An isolated dependency](#an-isolated-dependency). Push the changes the update needs to it and merge it, or close it to turn that version down. The rest of the group goes on without it.
+
+What the review does not do:
+
+- It reads the repository and nothing else: no release notes, no changelogs, no code of a dependency. A group can merge on its own, so what goes into it is not decided by text that others wrote. A breaking change that only the release notes name is left to the checks, and to the `fix` skill when they fail.
+- It knows nothing your repository does not say, such as a service you depend on that does not support the new version yet. Write that down where the review finds it, as a comment next to the declaration, or keep the update out with your Renovate configuration, which is the lasting way: a rule with `allowedVersions`, or with `enabled` set to `false`. A version that was held back and then closed is turned down, but the next version is looked at again.
+- It is a look, and not a guarantee. It does not replace your checks or your review.
+
+Only updates that are new to a group are reviewed, so the first run looks at all of them and later runs at what was released since.
 
 ### Fixing
 
@@ -394,7 +418,7 @@ It follows that a dependency whose update only passes with another change to a w
 | Pull request | Merges on its own |
 |--------------|-------------------|
 | A group | When your Renovate configuration sets `automerge` for every update in it, and its commit changes nothing but lock files and, in the files those updates are declared in, versions. |
-| An isolated pull request | When it is opened with a fix, your Renovate configuration lets the group it was taken out of merge on its own, and the fix was judged fit to merge unread. Otherwise it waits for a review. |
+| An isolated pull request | When it is opened with a fix, your Renovate configuration lets the group it was taken out of merge on its own, and the fix was judged fit to merge unread. Otherwise it waits for a review. One that holds an update back always waits. |
 
 Merging on its own uses the auto-merge of GitHub, so it needs that setting turned on for the repository and a branch protection rule with required checks. Without them the pull requests stay open.
 
@@ -429,7 +453,7 @@ It does not read the content of a lock file, and an isolated pull request can ch
 
 ### An isolated dependency
 
-While an isolated pull request is open, updates of that dependency of the same type stay out of their group. Merge it to finish the update. Close it without merging to turn that version down: it then stays out of the group, and the next version is tried in the group again.
+A dependency is isolated when it broke the checks of its group, or when the review of its group held it back. While an isolated pull request is open, updates of that dependency of the same type stay out of their group. Merge it to finish the update. Close it without merging to turn that version down: it then stays out of the group, and the next version is tried in the group again.
 
 An isolated pull request conflicts with the base branch as soon as another update that changes the lock file is merged. The next update then rebuilds its branch: the update is applied to the base branch again, and the changes that made it pass are put back as they were, as one commit, without being run or adapted. A comment says so, because the commits you may have read are replaced. When those changes no longer apply, or when someone else pushed to the branch, the pull request is left as it is.
 

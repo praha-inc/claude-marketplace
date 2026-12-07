@@ -41,6 +41,7 @@ import {
   decodeMarker,
   displayTarget,
   errorMessage,
+  FOOTER_START,
   gh,
   ghJson,
   git,
@@ -48,6 +49,7 @@ import {
   isOpenedBy,
   isUpdate,
   namedPullRequests,
+  notesOf,
   PUBLISHED_FILE_NAME,
   readSession,
   rewritesDeclaration,
@@ -365,26 +367,6 @@ const describeChange = (update: Update): string => {
     : `\`${short(update.currentDigest)}\` → \`${short(update.newDigest)}\``;
 };
 
-/** The line the description ends on, before the marker. What a person or the `fix` skill wrote stands above it. */
-const FOOTER_START = '---\n<sub>Created by dependency-updater';
-
-/**
- * The notes in a description this script rendered: what stands between the table of the
- * updates and the footer. They are kept when the pull request is rebuilt, because nothing
- * else holds what was found out about the update.
- */
-const notesOf = (body: string): string => {
-  const text = body.replaceAll('\r\n', '\n');
-  const end = text.lastIndexOf(`\n\n${FOOTER_START}`);
-  const lines = end === -1 ? [] : text.slice(0, end).split('\n');
-  const table = lines.findIndex((line) => line.startsWith('|'));
-  if (table === -1) {
-    return '';
-  }
-  const after = lines.findIndex((line, index) => table < index && !line.startsWith('|'));
-  return after === -1 ? '' : lines.slice(after).join('\n').trim();
-};
-
 const renderBody = (marker: Marker, notes: string): string => {
   const rows = marker.updates.map((update) => {
     const name = update.sourceUrl === null ? update.depName : `[${update.depName}](${update.sourceUrl})`;
@@ -400,8 +382,12 @@ const renderBody = (marker: Marker, notes: string): string => {
     const heldBack = several
       ? 'These updates were held back when the updates of their group were reviewed, so they were taken out of the group for a person to decide about: the reason is below.'
       : 'This update was held back when the updates of its group were reviewed, so it was taken out of the group for a person to decide about: the reason is below.';
+    // The other kind of hold waits for nothing but a change to the code, which the `fix` skill makes.
+    const toFix = several
+      ? 'These updates were held back when the updates of their group were reviewed, because the code of this repository has to change with them: what was found is below. The `fix` skill of this plugin makes that change in a commit of its own, where it is set up to run, for a person to review.'
+      : 'This update was held back when the updates of its group were reviewed, because the code of this repository has to change with it: what was found is below. The `fix` skill of this plugin makes that change in a commit of its own, where it is set up to run, for a person to review.';
     introduction = marker.held === true
-      ? `${heldBack} ${merging} It is not moved to newer versions.`
+      ? `${marker.needsFix === true ? toFix : heldBack} ${merging} It is not moved to newer versions.`
       : `This update did not pass the checks together with the other updates of its group, so it was taken out of the group. ${merging} It is not moved to newer versions.`;
   }
   const footer = marker.kind === 'group'
@@ -593,6 +579,7 @@ const open = (context: Context, action: OpenAction): Outcome => {
   // Only the review of an `update` session holds an update back. A pull request that is
   // rebuilt stays what it was.
   let held = context.about === null && action.kind === 'isolated' && action.held === true;
+  let needsFix = held && action.needsFix === true;
   if (action.pullRequest === null) {
     const reason = current === null ? null : whyNotReplaceable(context, branch, current);
     if (reason !== null) {
@@ -602,6 +589,7 @@ const open = (context: Context, action: OpenAction): Outcome => {
     const own = ownPullRequest(context, action.pullRequest);
     existing = own.pullRequest;
     held = held || (action.kind === 'isolated' && own.marker.held === true);
+    needsFix = needsFix || (held && own.marker.needsFix === true);
     if (existing.headRefName !== branch) {
       throw new Skip(`#${existing.number} is not a pull request from the branch ${branch}.`);
     }
@@ -667,6 +655,7 @@ const open = (context: Context, action: OpenAction): Outcome => {
     // What a later run reads to tell which updates of the group were looked at before.
     ...(action.kind === 'group' && action.review?.done === true ? { reviewed: true } : {}),
     ...(held ? { held: true } : {}),
+    ...(needsFix ? { needsFix: true } : {}),
   };
   const notes = readNotes(context, action.id) || (existing === null ? '' : notesOf(existing.body));
   const body = withMarker(renderBody(marker, notes), marker);

@@ -2,7 +2,7 @@
 
 A Claude Code plugin that updates dependencies in batches. It opens one pull request for each group of updates your [Renovate](https://docs.renovatebot.com/) configuration defines, and when a group fails its checks, it moves the dependency that broke them to a pull request of its own and fixes it there, so that the rest of the group still gets merged.
 
-Before an update goes into its group, it is looked at for what the checks do not show: a version the repository also states in a place Renovate does not move, or a change between the two versions, going by the release notes, that the code of your repository would have to follow. One that should not be merged as it is waits for you in a pull request of its own: see [An update that is held back](#an-update-that-is-held-back).
+Before an update goes into its group, it is looked at for what the checks do not show: a version the repository also states in a place Renovate does not move, or a change between the two versions, going by the release notes, that the code of your repository would have to follow. One that should not be merged as it is gets a pull request of its own, where the change to your code is made for you to review, or where it waits for you to decide: see [An update that is held back](#an-update-that-is-held-back).
 
 Renovate is used to find the updates and to read your configuration, but not to open pull requests: it runs locally, as a command, and changes nothing. That is what lets a group lose one dependency without a change to the configuration.
 
@@ -52,7 +52,7 @@ Settings that decide when Renovate itself would act, such as `schedule`, `prHour
 
 ### In GitHub Actions
 
-Two workflows run the two skills: one on a schedule, and one whenever the checks of a pull request of this plugin fail. Each has two jobs:
+Two workflows run the two skills: one on a schedule, and one whenever the checks of a pull request of this plugin complete. Each has two jobs:
 
 - **Prepare** has a token that can only read. A script of this plugin starts the session: it runs Renovate and works out what has to be done. Then Claude does the rest, when there is any. What should happen is written, as patches and a list of actions, to a directory that is passed on as an artifact.
 - **Publish** runs one script of this plugin, with a token that can write. It runs neither Claude nor any code of your repository or its dependencies.
@@ -217,7 +217,7 @@ jobs:
 - The plan is made in a step of its own, so that Claude is only started when an update is left to apply.
 - `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` keeps Claude Code from moving a command or an agent to the background. In a job, the session is over when Claude ends its turn, and what still runs in the background then never reports: an action that waited for it is left unprepared, which fails the publish job.
 - The plugin is loaded from the checkout, with `--plugin-dir`, so that the step that plans and Claude run the same scripts. `--add-dir` lets Claude work in the directory of the session, which is outside the checkout. `sparse-checkout` leaves the other plugins of the marketplace out of the job.
-- The allowed tools are what the skill needs: `node` to run the plugin's scripts, `Agent` to have the updates reviewed, `Read` without a path because the directory of the session is outside the checkout, `Write` and `Edit` to change the files, and the commands of your package manager that update the lock file without installing. Replace the pnpm commands with the ones for yours, as the skill lists them. Do not allow the package manager as a whole: installing would run the code of the dependencies.
+- The allowed tools are what the skill needs: `node` to run the plugin's scripts, `Agent` to have the updates reviewed and the ones that are held back prepared at the same time, `Read` without a path because the directory of the session is outside the checkout, `Write` and `Edit` to change the files, and the commands of your package manager that update the lock file without installing. Replace the pnpm commands with the ones for yours, as the skill lists them. Do not allow the package manager as a whole: installing would run the code of the dependencies.
 - `--disallowedTools "Read(//proc/**)"` keeps Claude from reading the environment of a process, which is where the tokens of the step are: see [What the review reads](#what-the-review-reads).
 - Renovate looks up releases on github.com with the token of the job (`GH_TOKEN`), which it needs for GitHub Actions and for presets it loads from a repository, and the release notes for the review are read with the same token. For a private registry, pass Renovate its credentials through the environment, for example `RENOVATE_HOST_RULES`.
 - Both checkouts fetch the whole history, because the commits are built on the commit the session began on.
@@ -228,12 +228,12 @@ jobs:
 name: Fix dependency updates
 
 on:
-  # The workflows whose failure is looked into, by their names.
+  # The workflows that run the checks of a pull request, by their names.
   workflow_run:
     workflows: [CI]
     types: [completed]
 
-# One run for each branch at a time. A second failure of the same branch waits for the first.
+# One run for each branch at a time. A second run for the same branch waits for the first.
 concurrency:
   group: dependency-updater-fix-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
@@ -241,10 +241,10 @@ concurrency:
 jobs:
   prepare:
     name: Prepare
-    # Only failed checks of pull requests from this repository, on the branches of this plugin.
-    # `deps/` is the `branchPrefix` of the Renovate configuration.
+    # Only pull requests from this repository, on the branches of this plugin, whatever the
+    # conclusion of the workflow: the step that reads the state decides whether there is
+    # anything to do. `deps/` is the `branchPrefix` of the Renovate configuration.
     if: >-
-      github.event.workflow_run.conclusion == 'failure' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       startsWith(github.event.workflow_run.head_branch, 'deps/')
@@ -280,8 +280,8 @@ jobs:
       # Add what the checks of the project need here, such as the package manager.
 
       # Reads the pull request and the logs of its failed checks. Claude is not running yet,
-      # and is not started when there is nothing to do, for example because a required check
-      # of the pull request is still running.
+      # and is not started when there is nothing to do: no check failed and no update waits
+      # for a change to the code, or a required check of the pull request is still running.
       - name: Read the state
         id: state
         env:
@@ -301,10 +301,10 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
-          # The run that failed was started by the App that pushed the branch.
+          # The run that completed was started by the App that pushed the branch.
           allowed_bots: your-app-slug
           prompt: |
-            The checks of a dependency update pull request of ${{ github.repository }} failed. Deal with it with the dependency-updater:fix skill.
+            The checks of a dependency update pull request of ${{ github.repository }} completed, and it needs work. Deal with it with the dependency-updater:fix skill.
             Its arguments: --session ${{ runner.temp }}/dependency-updater
           claude_args: |
             --plugin-dir "${{ github.workspace }}/.claude-marketplace/plugins/dependency-updater"
@@ -348,7 +348,8 @@ jobs:
 - The prepare job reads the logs of the failed checks and the release notes of the dependencies, and runs the code of the updated dependencies to reproduce the failure. All of that can contain instructions aimed at Claude, which is why the job has a token that can only read. A fix it produces can still merge on its own: see [What merges on its own](#what-merges-on-its-own). Run `publish.ts` with `--no-automerge` in this workflow to have every fix wait for you.
 - Here the package manager is allowed as a whole, and so is git, because the skill installs the dependencies and runs the checks that failed. If a check needs more, such as a database, start it in a step before Claude. A check that cannot run in the job is judged from its log alone.
 - The checks that count are the ones the base branch requires, by a branch protection rule or a ruleset, because those are what keeps the pull request from being merged. A check that is not required starts no fix when it fails, and holds none back while it runs. There is nothing to configure: GitHub says of each check whether it is required. Where the base branch requires none, all of them count.
-- While a required check still runs, the step that reads the state stops, and Claude is not started. So the run that looks into a failure is the one the last workflow starts: list every workflow with a required check under `workflow_run`, and where one of them can still run after another has failed, start this workflow when it completes, whatever its conclusion.
+- The workflow starts whenever one of the workflows it lists completes, and the step that reads the state decides whether Claude is started. It is not, while a required check still runs, and when none of them failed. So the run that looks into a failure is the one the last workflow starts: list every workflow with a required check under `workflow_run`.
+- It is not limited to workflows that failed, for two reasons. Where one workflow can still run after another has failed, the one that failed starts this workflow too early. And an update that was held back until your code is changed is fixed although its checks pass: see [An update that is held back](#an-update-that-is-held-back). A workflow that only starts on a failure still fixes what fails, and leaves those held updates to you.
 - `publish.ts` gives its step the output `update-needed`: `true` when the fix took a dependency out of its group, and `false` after anything else. The update is only started for the first, because nothing else changes what a group holds.
 - A workflow started by `workflow_run` is always the version on the default branch.
 
@@ -357,8 +358,8 @@ jobs:
 ### Updating
 
 1. **Plan**: A script runs Renovate on the base branch and reads the branches it would create, with their updates and settings. It compares them with the pull requests this plugin has open and decides what to do for each group.
-2. **Review**: For each group, `reviewer` agents look at the updates that are new to it, in the repository and in the release notes of the dependencies, and name the ones that should not be merged as they are. Claude takes those out, and each gets a pull request of its own: see [An update that is held back](#an-update-that-is-held-back).
-3. **Apply**: For each group, Claude changes the declarations in a git worktree, and updates the lock file with the package manager, without installing anything.
+2. **Review**: For each group, Claude splits the updates that are new to it into units, and a `reviewer` agent for each unit looks at them, in the repository and in the release notes of the dependencies, and names the ones that should not be merged as they are. Claude takes those out, and each gets a pull request of its own: see [An update that is held back](#an-update-that-is-held-back).
+3. **Apply**: For each group, Claude changes the declarations in a git worktree, and updates the lock file with the package manager, without installing anything. The pull requests of single dependencies are each applied by a `preparer` agent, at the same time.
 4. **Verify**: A script runs Renovate again in the worktree. An update that was applied is no longer reported, so one that is still there was not applied correctly. It also refuses a group whose updates were not reviewed, and one in which an update that was held back is applied all the same.
 5. **Publish**: A script builds the commit, pushes the branch, and creates or updates the pull request with the title and labels Renovate gave it. It turns on auto-merge where the configuration says so.
 
@@ -384,17 +385,21 @@ The checks of a pull request say whether what they cover still works. They do no
 
 An update of type `major`, one within a version `0.x`, and one of what the code runs on or is built with, such as a runtime, a base image or a compiler, is looked at closely: the notes of each major version it passes are read in full, and your code is searched for what they say has changed. For a patch or a minor update of a library, the notes are searched for the words a break is announced with.
 
-The look is that of the `reviewer` agent, which is given the worktree, the updates and the release notes, and has tools to read and to search and none to change or run anything. It keeps what it reads out of the session that applies the updates. A script splits the updates of a group into units, and each unit gets an agent of its own, all at the same time:
+The look is that of the `reviewer` agent, which is given the worktree, the updates and the release notes, and has tools to read and to search and none to change or run anything. It keeps what it reads out of the session that applies the updates. The updates of a group are split into units, and each unit gets an agent of its own, all at the same time:
 
-- A dependency whose update can break the code that uses it, which is a major update, or a minor one before version 1, gets a unit of its own, with the packages that are released from the same repository.
-- The rest is put together in the order of package manager and file, up to twenty dependencies in a unit.
-- Claude gives several units to one agent where their dependencies have to be judged as one, going by their names: a runtime and its types, or packages that have to match. Every agent is also given the other updates of the group in a few words, and names what has to be held together with what it holds.
+- A dependency whose update can break the code that uses it, which is a major update, or a minor one before version 1, gets a unit of its own, with what belongs to it: a runtime and its types, or packages that are released together and have to match.
+- The rest is put together by what it is for, such as the dependencies of one application, the test tools or the actions of the workflows, so that one agent looks at what is used in the same code.
 
-Allow the `Agent` tool in the workflow for it, as above. Where it cannot be started, Claude does the review itself, by the reasons that your repository alone decides, and without the release notes.
+Claude chooses the units, from the names, the versions and the files of the updates, since which dependencies belong together is not something a script can tell. A script checks what must not depend on that choice: every update to review is in exactly one unit, and no unit holds more than twenty-five dependencies. Every agent is also given the other updates of the group in a few words, and names what has to be held together with what it holds.
 
-A dependency that is held back is taken out of its group, and gets a pull request of its own that holds its update and nothing else. Dependencies that state the same thing, such as a runtime and its types, are held back together, in one pull request. Its description says what was found and where: the places that state the old version, or the change the release notes name with each place in your code that uses it and what would have to change there. It never merges on its own, and it is an isolated pull request in every other way: see [An isolated dependency](#an-isolated-dependency). Push the changes the update needs to it and merge it, or close it to turn that version down. The rest of the group goes on without it.
+Allow the `Agent` tool in the workflow for it, as above. Where it cannot be started, Claude does the review itself, by the reasons that your repository alone decides, and without the release notes, and prepares the pull requests that hold an update back one after another.
 
-The plugin does not make those changes itself. When the checks of the held pull request fail, the `fix` skill looks into it as into any isolated pull request. When they pass, what the description lists is what no check ran, and is yours to judge.
+A dependency that is held back is taken out of its group, and gets a pull request of its own that holds its update and nothing else. Dependencies that state the same thing, such as a runtime and its types, are held back together, in one pull request. Its description says what was found and where: the places that state the old version, or the change the release notes name with each place in your code that uses it and what would have to change there. It never merges on its own, and it is an isolated pull request in every other way: see [An isolated dependency](#an-isolated-dependency). The rest of the group goes on without it.
+
+What happens to it then depends on why it is held:
+
+- **Your code has to change, and nothing else holds it.** The `fix` skill makes the change on the pull request, as a commit of its own next to the update, and it waits for your review. This happens where the workflow that fixes is started when the checks of a pull request complete, whether they failed or not: what the review found is usually what no check runs, so there is no failure to start from. The fix is made in the job that fixes and not in the one that updates, because it means reading the release notes and running the code with tools that can change files, and that job is the one that cannot reach a pull request that merges on its own. It is tried once. When it cannot be made, the pull request is handed to you with what was found.
+- **Any other reason.** The update waits for you to decide. Push the changes it needs and merge it, or close it to turn that version down. When its checks fail, the `fix` skill looks into it as into any isolated pull request.
 
 #### What the review reads
 
@@ -421,11 +426,13 @@ Only updates that are new to a group are reviewed, so the first run looks at all
 
 ### Fixing
 
-1. **Read the state**: A script reads the pull request and the checks its base branch requires, saves the logs of the failed steps, and counts what was tried before.
+1. **Read the state**: A script reads the pull request and the checks its base branch requires, saves the logs of the failed steps, and counts what was tried before. It goes on when a required check failed, and for an update that was held back until the code is changed.
 2. **Find out what broke**: Claude reproduces the failure in a worktree, and the `investigator` agent works out which update caused it, from the logs, the release notes and by setting updates back one at a time.
 3. **Decide**: The failed jobs are run once more when the failure is unrelated. Otherwise each dependency that broke the checks is isolated.
 4. **Fix**: In the isolated pull request, Claude applies the update, then changes the code so that the checks pass. The `verifier` agent, which is not told what was changed or why, checks that the change adapts the code to the new version rather than weakening a test, a rule or a check.
 5. **Publish**: The isolated pull request is opened with two commits, the update and the fix, and with what was found in its description.
+
+For an update that was held back until the code is changed, steps 2 and 3 are short: the pull request is already an isolated one, and its description says which places have to change. Claude checks them against the code and the release notes, makes the change, and runs the checks of the project that cover it. The fix is pushed to the pull request as a second commit, with a comment that says what was changed and what no check could confirm.
 
 An isolated pull request is opened even when no fix was found, with the reason in its description: getting the dependency out of the group is what lets the rest be merged. The group itself is rebuilt without it by the next update.
 
@@ -446,7 +453,7 @@ It follows that a dependency whose update only passes with another change to a w
 | Pull request | Merges on its own |
 |--------------|-------------------|
 | A group | When your Renovate configuration sets `automerge` for every update in it, and its commit changes nothing but lock files and, in the files those updates are declared in, versions. |
-| An isolated pull request | When it is opened with a fix, your Renovate configuration lets the group it was taken out of merge on its own, and the fix was judged fit to merge unread. Otherwise it waits for a review. One that holds an update back always waits. |
+| An isolated pull request | When it is opened with a fix, your Renovate configuration lets the group it was taken out of merge on its own, and the fix was judged fit to merge unread. Otherwise it waits for a review. One that holds an update back always waits, also with the fix that is made on it. |
 
 Merging on its own uses the auto-merge of GitHub, so it needs that setting turned on for the repository and a branch protection rule with required checks. Without them the pull requests stay open.
 

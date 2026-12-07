@@ -201,6 +201,7 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
         pullRequest: pullRequest.number,
         fixMessage: null,
         ...(marker.held === true ? { held: true } : {}),
+        ...(marker.held === true && marker.needsFix === true ? { needsFix: true } : {}),
       });
     } else {
       leave(pullRequest, 'The branch conflicts with the base branch, but someone else pushed to it, so the conflict is theirs to resolve.');

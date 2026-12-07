@@ -12,7 +12,7 @@ The arguments, if any were given with the command: $ARGUMENTS
 
 Talk to the user in the language they use. Write what goes into a pull request in the language the repository's recent pull requests are written in.
 
-Renovate decides what is updated and how it is grouped, and scripts do the reading and writing on GitHub, so that those parts come out the same every time. Your part is the one in between: looking at each update before it goes into its group, and changing the files so that each update is applied.
+Renovate decides what is updated and how it is grouped, and scripts do the reading and writing on GitHub, so that those parts come out the same every time. Your part is the one in between: having each update looked at before it goes into its group, and changing the files so that each update is applied.
 
 The scripts are in `${CLAUDE_SKILL_DIR}/../../scripts/`. They need Node.js 24 or later, because they run Renovate with `npx`, and the GitHub CLI.
 
@@ -55,17 +55,17 @@ It creates a git worktree at the base branch and prints its path as `worktree`, 
 
 ### Review the updates
 
-Only for an action of kind `group` for which `begin` printed `toReview`: the names of the dependencies to look at, which are the ones the pull request of the group did not hold when it was last reviewed. Look at each of them before you apply anything. Without `toReview`, the group holds nothing new: skip this step.
+Only for an action of kind `group` for which `begin` printed `toReview`: the names of the dependencies to look at, which are the ones the pull request of the group did not hold when it was last reviewed. Without `toReview`, the group holds nothing new: skip this step.
 
-Whether an update works is decided by the checks of the pull request, and the `fix` skill deals with one that fails them. The review is for what the checks do not show: an update that passes and still must not be merged as it is. Hold an update back when one of these is true:
+Whether an update works is decided by the checks of the pull request, and the `fix` skill deals with one that fails them. The review is for what the checks do not show: an update that passes and still must not be merged as it is, such as one of a version the repository also states in a place Renovate does not move.
 
-- **The repository states the same version in a place the update does not reach.** Renovate moves the declarations it knows. A version is often written elsewhere too: in the name of an image instead of its tag (`gcr.io/distroless/nodejs24-debian13`), as the runtime of a function (`nodejs24.x`, `Runtime.NODEJS_24_X`, `python3.12`), in `engines`, in the matrix of a workflow, in the configuration of a tool. Applied alone, the update leaves the repository on two versions, such as built with one and run on the other. Search the worktree for the other places. One that names the version the update leaves, and that no update of the group moves, holds the update back.
-- **Something the repository keeps does not accept the new version.** The lock file names, for each package, the peer dependencies it accepts and the `engines` it runs on, each with a range. A package that does not accept the new version, and that no update of the group moves to one that does, holds the update back.
-- **The repository says not to.** A comment next to the declaration or next to another place that states the same version, or the instructions of the repository, such as its `CLAUDE.md` or its contributing guide, say that the version is kept where it is, or what has to happen before it moves. What they say is the reason.
+Before you apply anything, start the `dependency-updater:reviewer` agent. Give it only the path of the worktree and the `reviewFile` that `begin` printed. Do not tell it which updates you expect to pass or to be held: it reads the repository for that, and nothing else. It reports the dependencies to hold back, in sets that are held together, each with the reason and the places it found.
 
-Most updates need a glance and no more: a patch or a minor update of a library that is declared in one place, with nothing above against it, goes in. Look closely at an update of type `major`, and at an update of anything the code runs on or is built with, whatever its type: a language runtime, a base image, a package manager, a compiler, a framework. Those are what a repository states in more than one way.
+When `publish` is `caller`, the session is over when you end your turn, and nothing wakes it: the agent has to report within the turn. If it is moved to the background all the same, do not end the turn to wait for it: do the review yourself, as follows.
 
-Decide from the repository alone: its files in the worktree, and its lock file. Do not read release notes, changelogs or the code of a dependency for this, and do not install or run anything. A pull request of this skill can merge on its own, so what goes into it is not decided by text that others wrote. A doubt that only such a text could settle is no reason to hold an update back, and neither is that an update might break something: that is what the checks are for.
+Where you cannot start an agent, because the tool is not there or is refused, do the review yourself: read `${CLAUDE_SKILL_DIR}/../../agents/reviewer.md` and the `reviewFile`, and follow what the agent is told, including what it must not read.
+
+Hold back what the review names, and add no hold of your own to it. Check each place it reports before you rely on it: open the file at the line, and drop a hold whose place is not there, or is moved by an update of the group after all.
 
 Record the result, also when nothing is held: `verify` refuses a group whose review was not recorded.
 
@@ -73,11 +73,11 @@ Record the result, also when nothing is held: `verify` refuses a group whose rev
 node "${CLAUDE_SKILL_DIR}/../../scripts/review.ts" <sessionDirectory> <id> [--hold <depName>[,<depName>]...]...
 ```
 
-Name each dependency to hold as its `depName`. Every update of it in the group is taken out, in whatever file it is declared. Each `--hold` becomes one pull request, so dependencies that state the same thing go into one `--hold`, separated by commas, such as a runtime and its types: `--hold node,@types/node`. Held apart, each of their pull requests would leave the repository on two versions, which is what the review is there to prevent. A dependency that is held for a reason of its own gets a `--hold` of its own.
+Name each dependency to hold as its `depName`. Every update of it in the group is taken out, in whatever file it is declared. Each `--hold` becomes one pull request, so a set the review holds together goes into one `--hold`, separated by commas, such as a runtime and its types: `--hold node,@types/node`. Held apart, each of their pull requests would leave the repository on two versions, which is what the review is there to prevent. A dependency that is held for a reason of its own gets a `--hold` of its own.
 
 The script prints the `updates` that are left, which are the ones you apply, and under `held` one new action for each `--hold`, with its `id` and a `notesFile`.
 
-For each held action, write into its `notesFile` why its updates are held back: what you found, where, with the path and the line of each place, and what would have to be decided or changed before the update can go in. It becomes the description of the pull request, so write it for the person who decides, in the language the repository's pull requests are written in. Where you cannot read those, as in a job that may not ask GitHub, go by the language of the repository itself: its README, its comments and its documents.
+For each held action, write into its `notesFile` why its updates are held back, from what the review reported: what was found, where, with the path and the line of each place, and what would have to be decided or changed before the update can go in. It becomes the description of the pull request, so write it for the person who decides, in the language the repository's pull requests are written in. Where you cannot read those, as in a job that may not ask GitHub, go by the language of the repository itself: its README, its comments and its documents.
 
 A held action is an action of type `open` and kind `isolated`: prepare it like the others, after the group, with `begin`, the update, `verify` and `end`. It needs no review, and `end` refuses it without its notes. Apply the update there and nothing else: do not make the other places follow. Its pull request never merges on its own, and while it is open the dependency stays out of its group. Closing it without merging turns that version down for good.
 

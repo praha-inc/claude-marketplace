@@ -599,13 +599,15 @@ export const nextActionId = (actions: Action[]): string => {
 };
 
 /** The files of an action in the directory of a session. */
-export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; carried: string; notes: string; worktree: string } => {
+export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; carried: string; notes: string; review: string; worktree: string } => {
   return {
     patch: path.join(directory, `${id}.patch`),
     fixPatch: path.join(directory, `${id}.fix.patch`),
     // What an isolated pull request holds besides its update, to put back when it is rebuilt.
     carried: path.join(directory, `${id}.carried.patch`),
     notes: path.join(directory, `${id}.notes.md`),
+    // What the review of a group is given: its updates, and which of them to look at.
+    review: path.join(directory, `${id}.review.json`),
     worktree: path.join(directory, 'worktrees', id),
   };
 };

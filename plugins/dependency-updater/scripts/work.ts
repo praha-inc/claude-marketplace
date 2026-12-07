@@ -9,7 +9,8 @@
  *        node work.ts abandon <session directory> <action> <reason>
  *
  * - `begin` creates the worktree: at the base branch for an action that opens a pull
- *   request, and at the head of the pull request for one that fixes it.
+ *   request, and at the head of the pull request for one that fixes it. For a group with
+ *   updates to review, it writes the file the review is given.
  * - `verify` checks that the updates of an `open` action were applied, by asking Renovate
  *   again in the worktree: an update that was applied is no longer reported. For a group it
  *   also checks that its updates were reviewed, which review.ts records, and that none the
@@ -107,6 +108,13 @@ const begin = (directory: string, session: Session, action: OpenAction | FixActi
   }
   git(['worktree', 'add', '--detach', worktree, start]);
 
+  // What whoever reviews the group is handed, so that its updates need not be retold.
+  const toReview = action.type === 'open' ? namesToReview(action) : [];
+  const reviewFile = actionFiles(directory, action.id).review;
+  if (action.type === 'open' && 0 < toReview.length) {
+    writeFileSync(reviewFile, `${JSON.stringify({ toReview, updates: action.updates }, null, 2)}\n`);
+  }
+
   print({
     worktree,
     action: action.id,
@@ -114,8 +122,8 @@ const begin = (directory: string, session: Session, action: OpenAction | FixActi
     ...(action.type === 'open'
       ? { kind: action.kind, branch: action.branch, title: action.title, updates: action.updates }
       : { pullRequest: action.pullRequest, branch: action.branch }),
-    // The dependencies of a group to look at before anything is applied.
-    ...(action.type === 'open' && action.review !== undefined && !action.review.done ? { toReview: namesToReview(action) } : {}),
+    // The dependencies of a group to look at before anything is applied, and the file that names them with the updates.
+    ...(0 < toReview.length ? { toReview, reviewFile } : {}),
   });
   return 0;
 };

@@ -151,7 +151,7 @@ jobs:
           claude_args: |
             --plugin-dir "${{ github.workspace }}/.claude-marketplace/plugins/dependency-updater"
             --add-dir "${{ runner.temp }}/dependency-updater"
-            --allowedTools "Skill,Read,Write,Edit,Glob,Grep,Bash(node:*),Bash(pnpm install --lockfile-only:*),Bash(pnpm update --no-save --lockfile-only:*)"
+            --allowedTools "Skill,Agent,Read,Write,Edit,Glob,Grep,Bash(node:*),Bash(pnpm install --lockfile-only:*),Bash(pnpm update --no-save --lockfile-only:*)"
 
       - name: Upload the session
         uses: actions/upload-artifact@v4
@@ -216,7 +216,7 @@ jobs:
 - The plan is made in a step of its own, before Claude runs. Claude is then only started when an update is left to apply, and not on a day with nothing to do.
 - `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` keeps Claude Code from moving a command or an agent to the background. In a job, the session is over when Claude ends its turn, and what still runs in the background then never reports: an action that waited for it is left unprepared, which fails the publish job.
 - The plugin is loaded from the checkout, with `--plugin-dir`, so that the step that plans and Claude run the same scripts. `--add-dir` lets Claude work in the directory of the session, which is outside the checkout. `sparse-checkout` leaves the other plugins of the marketplace out of the job.
-- The allowed tools are what the skill needs: `node` to run the plugin's scripts, which run Renovate and git, `Write` and `Edit` to change the files, and the commands of your package manager that update the lock file without installing. Replace the pnpm commands with the ones for yours, as the skill lists them. Do not allow the package manager as a whole: installing would run the code of the dependencies.
+- The allowed tools are what the skill needs: `node` to run the plugin's scripts, which run Renovate and git, `Agent` to have the updates reviewed by an agent that only reads, `Write` and `Edit` to change the files, and the commands of your package manager that update the lock file without installing. Replace the pnpm commands with the ones for yours, as the skill lists them. Do not allow the package manager as a whole: installing would run the code of the dependencies.
 - Renovate looks up releases on github.com with the token of the job (`GH_TOKEN`), which it needs for GitHub Actions and for presets it loads from a repository. For a private registry, pass Renovate its credentials through the environment, for example `RENOVATE_HOST_RULES`.
 - Both checkouts fetch the whole history, because the commits are built on the commit the session began on.
 
@@ -355,7 +355,7 @@ jobs:
 ### Updating
 
 1. **Plan**: A script runs Renovate on the base branch and reads the branches it would create, with their updates and settings. It compares them with the pull requests this plugin has open and decides what to do for each group.
-2. **Review**: For each group, Claude looks at the updates that are new to it, and takes out the ones that should not be merged as they are. Each of those gets a pull request of its own.
+2. **Review**: For each group, the `reviewer` agent looks at the updates that are new to it, and names the ones that should not be merged as they are. Claude takes those out, and each gets a pull request of its own.
 3. **Apply**: For each group, Claude changes the declarations in a git worktree, and updates the lock file with the package manager, without installing anything.
 4. **Verify**: A script runs Renovate again in the worktree. An update that was applied is no longer reported, so one that is still there was not applied correctly. It also refuses a group whose updates were not reviewed, and one in which an update that was held back is applied all the same.
 5. **Publish**: A script builds the commit, pushes the branch, and creates or updates the pull request with the title and labels Renovate gave it. It turns on auto-merge where the configuration says so.
@@ -380,6 +380,8 @@ The checks of a pull request say whether an update works. They do not say whethe
 - **The repository says not to**: a comment next to the declaration, or the instructions of the repository, say that the version stays where it is, or what has to happen first.
 
 An update of type `major`, and one of what the code runs on or is built with, such as a runtime, a base image or a compiler, is looked at closely. A patch or a minor update of a library gets a glance.
+
+The look is that of the `reviewer` agent, which is given the worktree and the list of updates, and has tools to read and to search and none to change or run anything. It keeps what it reads out of the session that applies the updates, which matters for a group of many. Allow the `Agent` tool in the workflow for it, as above. Where it cannot be started, Claude does the review itself, by the same rules.
 
 A dependency that is held back is taken out of its group, and gets a pull request of its own that holds its update and nothing else. Dependencies that state the same thing, such as a runtime and its types, are held back together, in one pull request. Its description says what was found and where. It never merges on its own, and it is an isolated pull request in every other way: see [An isolated dependency](#an-isolated-dependency). Push the changes the update needs to it and merge it, or close it to turn that version down. The rest of the group goes on without it.
 

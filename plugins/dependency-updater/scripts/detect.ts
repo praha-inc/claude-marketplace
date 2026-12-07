@@ -100,6 +100,9 @@ const PROTECTED_FILES = [
   '.mcp.json', '.claude.json',
 ];
 
+/** What Renovate gives as the reason for a dependency a rule disabled. */
+const DISABLED_REASONS = new Set(['disabled', 'package-rules']);
+
 const PROTECTED_REASON = 'Claude Code does not let Claude edit this file, so this plugin leaves its updates to Renovate itself or to a person.';
 
 /** Whether a file of the repository is one Claude Code does not let Claude edit. */
@@ -379,8 +382,8 @@ const readReport = (reportFile: string): Report => {
           report.skipped.push({
             packageFile: file,
             depName: dependency.depName,
-            // Renovate only says that a rule disabled it, which reads as if the repository had.
-            reason: isProtectedFile(file) ? PROTECTED_REASON : dependency.skipReason,
+            // Of what the rule above disabled, Renovate only says that it is disabled, which reads as if the repository had.
+            reason: DISABLED_REASONS.has(dependency.skipReason) && isProtectedFile(file) ? PROTECTED_REASON : dependency.skipReason,
           });
         }
       }

@@ -94,7 +94,7 @@ export const fetchChecks = (repository: string, number: number, read: (args: str
 
 const FAILED_CONCLUSIONS = new Set(['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE']);
 const FAILED_STATES = new Set(['FAILURE', 'ERROR']);
-const WORKFLOW_RUN = /\/actions\/runs\/(\d+)/;
+const WORKFLOW_RUN = /\/actions\/runs\/(\d+)(?:\/job\/(\d+))?/;
 
 const isPending = (check: Check): boolean => {
   return check.__typename === 'CheckRun'
@@ -107,19 +107,20 @@ const toFailingCheck = (check: Check): FailingCheck | null => {
     if (!FAILED_CONCLUSIONS.has(check.conclusion ?? '')) {
       return null;
     }
-    const run = WORKFLOW_RUN.exec(check.detailsUrl ?? '')?.[1];
+    const [, run, job] = WORKFLOW_RUN.exec(check.detailsUrl ?? '') ?? [];
     return {
       name: [check.checkSuite?.workflowRun?.workflow.name, check.name].filter((part) => part !== undefined && part !== '').join(' / '),
       conclusion: check.conclusion ?? '',
       url: check.detailsUrl ?? null,
       run: run === undefined ? null : Number(run),
+      job: job === undefined ? null : Number(job),
       logFile: null,
     };
   }
   if (!FAILED_STATES.has(check.state ?? '')) {
     return null;
   }
-  return { name: check.context ?? '', conclusion: check.state ?? '', url: check.targetUrl ?? null, run: null, logFile: null };
+  return { name: check.context ?? '', conclusion: check.state ?? '', url: check.targetUrl ?? null, run: null, job: null, logFile: null };
 };
 
 /**

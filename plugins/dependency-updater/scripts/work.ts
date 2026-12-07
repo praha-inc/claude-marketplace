@@ -9,8 +9,9 @@
  *        node work.ts abandon <session directory> <action> <reason>
  *
  * - `begin` creates the worktree: at the base branch for an action that opens a pull
- *   request, and at the head of the pull request for one that fixes it. For a group with
- *   updates to review, it prints them in a few words, for the review to be split into units.
+ *   request, and at the head of the pull request for one that fixes it. The submodules the
+ *   checkout has are checked out in it too. For a group with updates to review, it prints
+ *   them in a few words, for the review to be split into units.
  * - `verify` checks that the updates of an `open` action were applied, by asking Renovate
  *   again in the worktree: an update that was applied is no longer reported. For a group it
  *   also checks that its updates were reviewed, which review.ts records, and that none the
@@ -33,6 +34,7 @@ import { parseArgs } from 'node:util';
 import { detect, detectedKeys, isExactVersion } from './detect.ts';
 import {
   actionFiles,
+  addWorktree,
   errorMessage,
   findAction,
   git,
@@ -94,7 +96,8 @@ const pending = (session: Session): string[] => {
 /** The paths that differ from HEAD in the worktree, tracked or not. */
 const changedFiles = (worktree: string): string[] => {
   // Separated by NUL, which leaves the paths as they are: otherwise git quotes the unusual ones.
-  const entries = gitRaw(['status', '--porcelain', '-z', '--untracked-files=all'], worktree).split('\0');
+  // A submodule counts when it is at another commit, and not for what running the project left inside it.
+  const entries = gitRaw(['status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=dirty'], worktree).split('\0');
   const files: string[] = [];
   for (let index = 0; index < entries.length; index += 1) {
     const entry = entries[index] ?? '';
@@ -126,11 +129,13 @@ const begin = (directory: string, session: Session, action: OpenAction | FixActi
   if (run('git', ['cat-file', '-e', `${start}^{commit}`]).status !== 0) {
     git(['fetch', '--quiet', 'origin', action.type === 'open' ? session.baseRef : action.branch]);
   }
-  git(['worktree', 'add', '--detach', worktree, start]);
+  const missingSubmodules = addWorktree(worktree, start);
 
   const reviewed = toReview(action);
   print({
     worktree,
+    // Submodules the checkout has, which could not be checked out in the worktree: what needs them does not run there.
+    ...(0 < missingSubmodules.length ? { missingSubmodules } : {}),
     action: action.id,
     type: action.type,
     ...(action.type === 'open'

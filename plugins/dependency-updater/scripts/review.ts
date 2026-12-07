@@ -1,15 +1,15 @@
 /**
- * Records that the updates of a group were looked at one by one before they are applied,
- * and takes out the ones that are held back. Each `--hold` gets an action of its own, which
- * opens a pull request that holds nothing else and never merges on its own, so that a
- * person decides about it while the rest of the group goes on.
+ * Records that the updates of a group were looked at before they are applied, and takes out
+ * the ones that are held back. Each `--hold` gets an action of its own, which opens a pull
+ * request that holds nothing else and never merges on its own, so that a person decides
+ * about it while the rest of the group goes on.
  *
  * Usage: node review.ts <session directory> <action> [--hold <dependency>[,<dependency>]...]...
  *
  * One `--hold` names the dependencies that are held back together, separated by commas,
- * such as a runtime and its types: they state the same thing, and a pull request with only
- * one of them would leave the repository on two versions. Every update of a dependency
- * that is named is taken out, in whatever file it is declared.
+ * such as a runtime and its types: a pull request with only one of them would leave the
+ * repository on two versions. Every update of a dependency that is named is taken out, in
+ * whatever file it is declared.
  *
  * Without `--hold`, nothing is held, and the review is recorded all the same: work.ts does
  * not verify a group whose updates nobody looked at.
@@ -24,15 +24,13 @@ import { parseArgs } from 'node:util';
 
 import {
   actionFiles,
-  branchPrefix,
-  displayTarget,
   errorMessage,
   findAction,
+  isolatedAction,
+  isolatedBranch,
   nextActionId,
   readSession,
   removeWorktree,
-  semanticPrefix,
-  slug,
   updateKey,
   writeSession,
 } from './shared.ts';
@@ -41,22 +39,19 @@ import type { Action, OpenAction, Session, Update } from './shared.ts';
 
 const USAGE = 'Usage: node review.ts <session directory> <action> [--hold <dependency>[,<dependency>]...]...';
 
-/** What is turned down because it does not fit, as opposed to something that went wrong. */
-class Refusal extends Error {}
-
-/** The group an action is, when its updates can still be reviewed, or why they cannot. */
+/** The group an action is, when its updates can still be reviewed. */
 const reviewable = (directory: string, session: Session, action: Action): OpenAction => {
   if (session.kind !== 'update') {
-    throw new Refusal('Only the groups of an `update` session are reviewed. A `fix` session takes a dependency out of its group with decide.ts.');
+    throw new Error('Only the groups of an `update` session are reviewed. A `fix` session takes a dependency out of its group with decide.ts.');
   }
   if (action.type !== 'open' || action.kind !== 'group') {
-    throw new Refusal(`The action ${action.id} is not one that opens the pull request of a group, so it has no updates to review.`);
+    throw new Error(`The action ${action.id} is not one that opens the pull request of a group, so it has no updates to review.`);
   }
   if (action.status !== 'pending') {
-    throw new Refusal(`The action ${action.id} is already ${action.status}.`);
+    throw new Error(`The action ${action.id} is already ${action.status}.`);
   }
   if (existsSync(actionFiles(directory, action.id).patch)) {
-    throw new Refusal(`The updates of ${action.id} were already verified, so none of them can be taken out any more. Abandon the action when one of them must not be published.`);
+    throw new Error(`The updates of ${action.id} were already verified, so none of them can be taken out any more. Abandon the action when one of them must not be published.`);
   }
   return action;
 };
@@ -66,92 +61,69 @@ const reviewable = (directory: string, session: Session, action: Action): OpenAc
  * every update of the dependencies it names.
  */
 const holds = (group: OpenAction, sets: string[][], taken: Action[]): OpenAction[] => {
-  const prefix = branchPrefix(group.branch);
-  const titlePrefix = semanticPrefix(group.title);
   const branches = new Set(taken.flatMap((action) => ('branch' in action ? [action.branch] : [])));
   const named = new Set<string>();
   const actions: OpenAction[] = [];
   for (const names of sets) {
     for (const name of names) {
       if (!group.updates.some((update) => update.depName === name)) {
-        throw new Refusal(`The group has no update of "${name}". Its dependencies: ${[...new Set(group.updates.map((update) => update.depName))].join(', ')}.`);
+        throw new Error(`The group has no update of "${name}". Its dependencies: ${[...new Set(group.updates.map((update) => update.depName))].join(', ')}.`);
       }
       if (named.has(name)) {
-        throw new Refusal(`"${name}" is named more than once. A dependency is held back in one pull request.`);
+        throw new Error(`"${name}" is named more than once. A dependency is held back in one pull request.`);
       }
       named.add(name);
     }
     const updates = group.updates.filter((update) => names.includes(update.depName));
-    const first = updates[0] as Update;
+    const [first] = updates as [Update, ...Update[]];
     // Named for its first dependency, and told apart from a branch of that name by its source.
-    let branch = `${prefix}${slug(first.depName)}-${slug(displayTarget(first))}`;
+    const plain = isolatedBranch(group.branch, first);
+    const branch = branches.has(plain) ? isolatedBranch(group.branch, first, true) : plain;
     if (branches.has(branch)) {
-      branch = `${prefix}${slug(first.depName)}-${slug(first.datasource)}-${slug(displayTarget(first))}`;
-    }
-    if (branches.has(branch)) {
-      throw new Refusal(`The session already has an action on the branch ${branch}.`);
+      throw new Error(`The session already has an action on the branch ${branch}.`);
     }
     branches.add(branch);
-    const subject = names.length === 1 ? `dependency ${first.depName} to ${displayTarget(first)}` : names.join(', ');
-    actions.push({
-      id: nextActionId([...taken, ...actions]),
-      type: 'open',
-      kind: 'isolated',
-      status: 'pending',
-      note: null,
-      branch,
-      title: `${titlePrefix}${titlePrefix === '' ? 'Update' : 'update'} ${subject}`,
-      labels: group.labels,
-      automerge: false,
-      updates,
-      pullRequest: null,
-      fixMessage: null,
-      held: true,
-    });
+    actions.push({ ...isolatedAction(nextActionId([...taken, ...actions]), group, branch, updates), held: true });
   }
   return actions;
 };
 
 const main = (): number => {
-  const { values, positionals } = parseArgs({
-    options: { hold: { type: 'string', multiple: true } },
-    allowPositionals: true,
-  });
-  const [target, id] = positionals;
-  if (target === undefined || id === undefined || 2 < positionals.length) {
-    process.stderr.write(`${USAGE}\n`);
-    return 1;
-  }
-
   try {
+    const { values, positionals } = parseArgs({
+      options: { hold: { type: 'string', multiple: true } },
+      allowPositionals: true,
+    });
+    const [target, id] = positionals;
+    if (target === undefined || id === undefined || 2 < positionals.length) {
+      throw new Error(USAGE);
+    }
     const directory = path.resolve(target);
     const session = readSession(directory);
     const group = reviewable(directory, session, findAction(session, id));
     const sets = (values.hold ?? []).map((value) => [...new Set(value.split(',').map((name) => name.trim()).filter((name) => name !== ''))]);
     if (sets.some((names) => names.length === 0)) {
-      throw new Refusal('A --hold names no dependency.');
+      throw new Error('A --hold names no dependency.');
     }
 
     const held = holds(group, sets, session.actions);
     const taken = new Set(sets.flat());
-    const withheld = group.updates.filter((update) => taken.has(update.depName));
+    const withheld = group.updates.filter((update) => taken.has(update.depName)).map((update) => updateKey(update));
     group.updates = group.updates.filter((update) => !taken.has(update.depName));
-    group.withheld = [...(group.withheld ?? []), ...withheld.map((update) => updateKey(update))];
+    group.withheld = [...(group.withheld ?? []), ...withheld];
     group.review = { done: true, pending: (group.review?.pending ?? []).filter((key) => !group.withheld?.includes(key)) };
     session.actions.push(...held);
 
     // A group with nothing left is not built. An open pull request of it holds what is now
     // held back, so it is closed, as the next run would close it.
-    let emptied = false;
-    if (group.updates.length === 0) {
-      emptied = true;
+    const emptied = group.updates.length === 0;
+    if (emptied) {
       removeWorktree(actionFiles(directory, group.id).worktree);
-      const index = session.actions.indexOf(group);
       if (group.pullRequest === null) {
         group.status = 'failed';
         group.note = 'Every update of this group is held back, each in a pull request of its own.';
       } else {
-        session.actions[index] = {
+        session.actions[session.actions.indexOf(group)] = {
           id: group.id,
           type: 'close',
           status: 'prepared',
@@ -184,7 +156,7 @@ const main = (): number => {
     return 0;
   } catch (error) {
     process.stderr.write(`${errorMessage(error)}\n`);
-    return error instanceof Refusal ? 2 : 1;
+    return 1;
   }
 };
 

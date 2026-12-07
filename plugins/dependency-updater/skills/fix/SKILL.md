@@ -1,6 +1,6 @@
 ---
 name: fix
-description: Deal with a dependency update pull request of this plugin whose checks failed. Reads the logs of the failed checks, finds out which update broke them, moves that dependency out of its group into a pull request of its own, and changes the code there so that the update passes. A failure that has nothing to do with the updates is run again once, and what cannot be fixed is handed to a person with what was found. Use this whenever the user asks why a dependency update pull request fails, to fix one, or to take a failing dependency out of a group, and when running in CI after the checks of such a pull request failed, even if they do not name this skill.
+description: Deal with a dependency update pull request of this plugin whose checks failed. Finds out which update broke them, moves that dependency out of its group into a pull request of its own, and changes the code there so that the update passes. Use this whenever the user asks why a dependency update pull request fails, to fix one, or to take a failing dependency out of a group, and when running in CI after the checks of such a pull request failed, even if they do not name this skill.
 argument-hint: "<pull request number, URL or branch> [--output <directory>] [--base <branch>] [--session <directory>]"
 ---
 
@@ -22,13 +22,11 @@ The scripts are in `${CLAUDE_SKILL_DIR}/../../scripts/`.
 node "${CLAUDE_SKILL_DIR}/../../scripts/fetch-state.ts" <pull request> [--output <directory>] [--base <branch>]
 ```
 
-Pass `--output` and `--base` on when they were given with the command, and do not add them otherwise. A number or a URL names the pull request whatever branch it goes into. The name of a branch is looked up among the pull requests into the default branch, or into the one `--base` names.
-
-When `--session <directory>` was given with the command, the session was started before you ran, by a step of a workflow. Run the script with `--session <directory>` and nothing else: it reads nothing from GitHub, and prints what was found.
+Pass `--output` and `--base` on when they were given with the command, and do not add them otherwise. A number or a URL names the pull request whatever branch it goes into. The name of a branch is looked up among the pull requests into the default branch, or into the one `--base` names. When `--session <directory>` was given, a step of a workflow read the state before you ran: run the script with `--session <directory>` and nothing else, and it prints what was found.
 
 The script prints JSON with a `decision`:
 
-- `stop`, with a `reason`: there is nothing to do, because the pull request is not one of this plugin, which includes one that another account than the one that publishes opened, someone else pushed to it, a check its base branch requires is still running or none of those failed, or it was already handed to a person. Say the reason and stop.
+- `stop`, with a `reason`: there is nothing to do, for example because the pull request is not one of this plugin, someone else pushed to it, a check its base branch requires is still running, none of those failed, or it was already handed to a person. Say the reason and stop.
 - `proceed`, with:
   - `sessionDirectory`: the directory of this session, which every later command takes.
   - `publish`: `skill` when you publish the result in step 5, `caller` when something else does.
@@ -93,7 +91,7 @@ It creates a worktree and prints its path: at the base branch for an action of t
 
 ### Apply the update (type `open` only)
 
-Apply the `updates` of the action exactly as the `update` skill does: change the declaration and its digest, and update the lock file with the package manager in the mode that does not install or run anything. In a file under `.github/`, change the version an update names and its digest, and nothing else. When that edit is refused, do not try another way: abandon the action, with the refusal as the reason. An update that would change a lock file under `.github/` cannot be published either: abandon the action and say so. Then verify:
+Apply the `updates` of the action the way the `update` skill does: read the section "Apply the updates" of `${CLAUDE_SKILL_DIR}/../update/SKILL.md` and follow it, including what it says about files under `.github/` and when to abandon the action. Two things in it are for a group and not for this skill: nothing is held back with `review.ts` here, and that nothing is installed, run or fixed only holds until the update is verified. Then verify:
 
 ```sh
 node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" verify <sessionDirectory> <id>
@@ -124,9 +122,9 @@ Read the release notes and the migration guide of the new version before you gue
 
 Run the checks that failed until they pass, then the other checks of the project, since a fix can break something else.
 
-When `publish` is `caller`, the session is over when you end your turn, and nothing wakes it: an agent that is started below has to report within the turn. If one is moved to the background all the same, do not end the turn to wait for it. Abandon the action, and say in the reason that the agent ran in the background.
-
 Then start the `dependency-updater:verifier` agent. Give it only the path of the worktree and the names of the checks that failed. Do not tell it what you changed or why: it reads the change the way a reviewer will, and reports whether it keeps to the rules above. Correct what it reports and run it again until it finds nothing.
+
+When `publish` is `caller`, the session is over when you end your turn, and nothing wakes it: this agent, and the one of the next section, have to report within the turn. If one is moved to the background all the same, do not end the turn to wait for it. Abandon the action, and say in the reason that the agent ran in the background.
 
 ### Judge whether it may merge on its own (type `open` only)
 
@@ -167,7 +165,7 @@ When you could not fix the update:
 
 ## 5. Publish
 
-When `publish` is `caller`, stop here: something else publishes the session, such as a later job in CI. Say what you decided and which actions are prepared, and name the directory.
+When `publish` is `caller`, stop here: something else publishes the session. Say what you decided and which actions are prepared, and name the directory.
 
 When `publish` is `skill`, publish the session. Running this skill opens pull requests and pushes to isolated ones without asking again.
 
@@ -175,11 +173,7 @@ When `publish` is `skill`, publish the session. Running this skill opens pull re
 node "${CLAUDE_SKILL_DIR}/../../scripts/publish.ts" <sessionDirectory> --pull-request <number of the pull request>
 ```
 
-`--pull-request` is the pull request this skill was run for, as the user or the workflow named it, and not a value read from the session.
-
-Add `--no-automerge` when the user wants every fix to wait for them.
-
-The script publishes to the default branch of the repository. When `baseRef` of the pull request is another branch, add `--base <baseRef>`: the script refuses a session for another branch than the one it publishes to.
+`--pull-request` is the pull request this skill was run for, as the user or the workflow named it, and not a value read from the session. Add `--no-automerge` when the user wants every fix to wait for them. And when `baseRef` of the pull request is not the default branch, add `--base <baseRef>`: the script refuses a session for another branch than the one it publishes to.
 
 ## 6. Report
 

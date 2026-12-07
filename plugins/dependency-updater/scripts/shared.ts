@@ -8,7 +8,7 @@
  * markers in its comments.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
@@ -204,8 +204,8 @@ const SUMMARY_FILE_NAME = 'summary.json';
 /** The name of the file in the directory of a session where stop-hook.ts counts the stops it blocked. */
 export const STOP_BLOCKS_FILE_NAME = 'stop-blocks';
 
-/** The start of the line publish.ts prints when it is done, which stop-hook.ts looks for. */
-export const PUBLISHED_LINE_PREFIX = 'Published: ';
+/** The name of the file publish.ts leaves in the directory of a session it published, which stop-hook.ts looks for. */
+export const PUBLISHED_FILE_NAME = 'published';
 
 /**
  * The markers of the comments this plugin leaves, by which later runs tell what was tried.
@@ -580,11 +580,6 @@ export const removeWorktree = (worktree: string): void => {
   }
 };
 
-export const isDirectory = (target: string): boolean => {
-  // Not followed when it is a link: the scripts write into the directory.
-  return lstatSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false;
-};
-
 export const findAction = (session: Session, id: string): Action => {
   const action = session.actions.find((candidate) => candidate.id === id);
   if (action === undefined) {
@@ -629,13 +624,37 @@ export const branchPrefix = (branch: string): string => {
   return branch.slice(0, branch.indexOf('/') + 1);
 };
 
-/** The names of the dependencies of a group that its review has to look at, or none when it is done. */
-export const namesToReview = (action: OpenAction): string[] => {
-  if (action.review === undefined || action.review.done) {
-    return [];
-  }
-  const pending = new Set(action.review.pending);
-  return [...new Set(action.updates.filter((update) => pending.has(updateKey(update))).map((update) => update.depName))];
+/**
+ * The branch of the pull request a dependency is taken out of its group into, named for the
+ * dependency and the version it goes to, and for its source where that has to tell two apart.
+ */
+export const isolatedBranch = (groupBranch: string, update: Update, withSource = false): string => {
+  return `${branchPrefix(groupBranch)}${slug(update.depName)}-${withSource ? `${slug(update.datasource)}-` : ''}${slug(displayTarget(update))}`;
+};
+
+/**
+ * The action that opens a pull request for updates taken out of a group. Its title follows
+ * the title of the group and its labels are the group's. It never starts out merging on its own.
+ */
+export const isolatedAction = (id: string, group: { title: string; labels: string[] }, branch: string, updates: Update[]): OpenAction => {
+  const names = [...new Set(updates.map((update) => update.depName))];
+  const [first] = updates as [Update, ...Update[]];
+  const prefix = semanticPrefix(group.title);
+  const subject = names.length === 1 ? `dependency ${first.depName} to ${displayTarget(first)}` : names.join(', ');
+  return {
+    id,
+    type: 'open',
+    kind: 'isolated',
+    status: 'pending',
+    note: null,
+    branch,
+    title: `${prefix}${prefix === '' ? 'Update' : 'update'} ${subject}`,
+    labels: group.labels,
+    automerge: false,
+    updates,
+    pullRequest: null,
+    fixMessage: null,
+  };
 };
 
 export const errorMessage = (error: unknown): string => {

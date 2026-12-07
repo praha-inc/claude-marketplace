@@ -35,7 +35,6 @@ import {
   git,
   gitRaw,
   isOpenedBy,
-  namesToReview,
   printSummary,
   publishingAccount,
   reprintSummary,
@@ -128,22 +127,13 @@ const carryFix = (directory: string, action: OpenAction, baseSha: string): void 
   action.fixMessage = git(['log', '-1', '--format=%s', fix]);
 };
 
+/** An action as the summary shows it: without what only the scripts read. */
 const describe = (action: Action): Record<string, unknown> => {
-  if (action.type === 'open') {
-    return {
-      id: action.id,
-      type: action.type,
-      kind: action.kind,
-      branch: action.branch,
-      title: action.title,
-      pullRequest: action.pullRequest,
-      note: action.note,
-      updates: action.updates,
-      // The dependencies of a group to look at before anything is applied.
-      ...(namesToReview(action).length === 0 ? {} : { toReview: namesToReview(action) }),
-    };
+  if (action.type !== 'open') {
+    return { ...action };
   }
-  return { ...action };
+  const { id, type, kind, branch, title, pullRequest, note, updates } = action;
+  return { id, type, kind, branch, title, pullRequest, note, updates };
 };
 
 const main = async (): Promise<number> => {

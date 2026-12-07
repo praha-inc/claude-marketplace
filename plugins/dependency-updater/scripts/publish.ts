@@ -6,62 +6,29 @@
  *
  * Usage: node publish.ts <session directory> [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>]
  *
- * `--pull-request` names the pull request whose failed checks a `fix` session deals with.
- * It is required for a `fix` session, and a session of the other kind is refused with it.
- *
- * With `--dry-run`, the commits are built, which shows that the patches apply, and what
- * would be done is printed. Nothing is pushed and nothing on GitHub is changed.
+ * - `--pull-request` names the pull request whose failed checks a `fix` session deals with.
+ *   It is required for a `fix` session, and a session of the other kind is refused with it.
+ * - `--dry-run` builds the commits, which shows that the patches apply, and prints what
+ *   would be done. Nothing is pushed and nothing on GitHub is changed.
+ * - `--no-automerge` keeps every pull request of the session from merging on its own.
+ * - `--base` names the base branch, when it is not the default branch of the repository.
  *
  * In a workflow, the step gets the output `update-needed`: `true` when a `fix` session took
  * a dependency out of its group, which the `update` skill then has to rebuild without it,
  * and `false` otherwise.
  *
  * The session may come from a job that ran code of the dependencies it updates, so it is
- * not taken at its word. What it cannot be trusted with is decided from the options of this
- * script, from GitHub and from the commits themselves:
- * - What kind of session it is, and which pull request a `fix` session is about, come from
- *   `--pull-request`: whoever starts this script knows what it started the session for. A
- *   session that says otherwise is refused, so one that was prepared next to the code of a
- *   dependency cannot pass for one that only changed versions, or name another group.
- * - A pull request is only one of this plugin when the account this script writes as opened
- *   it, which GitHub says about the token. The marker in a description is text that others
- *   can write, and the session is not asked.
- * - A branch is only replaced when this plugin pushed what is on it: the head of the pull
- *   request is still the one its marker names. A push by someone else is never overwritten.
- * - The base branch is the default branch of the repository, or the one `--base` names. It
- *   is never the branch of an action.
- * - A file under `.github/` is only changed in the versions its updates move, and an action
- *   is only moved to a commit that a tag or a branch of its repository points to. A workflow
- *   that is pushed runs with the secrets of the repository before anyone has read it, so
- *   any other change to one is refused. The updates of a `fix` session are the ones of the
- *   pull request it is about, as GitHub has them. Those of an `update` session are its own
- *   word, and stand in the description of the pull request for whoever reads it.
- * - What a `fix` session opens is for updates of the pull request it is about, on a branch
- *   named for its dependency the way decide.ts names it, with labels it has.
- * - A pull request an action names is only acted on when it goes into the base branch.
- * - The branches are built on the commit the session began on, which is refused when the
- *   files under `.github/` of the base branch have changed since.
- * - An update the review of a group held back gets a pull request of its own that never
- *   merges on its own: an isolated pull request an `update` session opens holds no fix.
- * - A pull request only merges on its own when its commit changes lock files and, in the
- *   files its updates are declared in, versions and nothing else. Anything more waits for a
- *   person. `--no-automerge` turns merging on its own off for the whole session.
- * - An isolated pull request carries changes to the code. It merges on its own only when
- *   it is newly opened by a `fix` session that asks for it, for a dependency taken out of a
- *   group that merges on its own, which is read from the pull request of the group on
- *   GitHub and not from the session, and when its first commit is nothing but the updates
- *   of that group. Whether the changes after it are fit to merge unread is the
- *   judgment of the session, which this script cannot check: the job that prepared it ran
- *   the code of the dependency. `--no-automerge` is how a repository declines that.
- *
- * What stays with whoever reviews and with the checks: the content of a lock file is not
- * read, and files outside `.github/` that the checks run, such as the scripts of a
- * package.json, can be changed by an isolated pull request.
+ * not taken at its word. What it may do is decided from the options of this script, from
+ * GitHub and from the commits themselves, and each check below says what it guards. The
+ * README lists them for whoever sets the plugin up, under "What the publish job refuses".
+ * What stays with the checks of the pull request and with whoever reviews it: the content
+ * of a lock file is not read, and an isolated pull request can change files outside
+ * `.github/` that the checks run.
  *
  * Commits are made without running hooks: they are built in a temporary worktree, where the
  * tools a hook calls are not installed.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -81,7 +48,7 @@ import {
   isOpenedBy,
   isUpdate,
   namedPullRequests,
-  PUBLISHED_LINE_PREFIX,
+  PUBLISHED_FILE_NAME,
   readSession,
   rewritesDeclaration,
   run,
@@ -235,17 +202,20 @@ const outcome = (action: Action, result: Outcome['result'], detail: string, rest
   return { action: action.id, type: action.type, result, detail, ...rest };
 };
 
+/** Why an action is left undone without anything having gone wrong: what it is for is no longer there. */
+class Skip extends Error {}
+
 /**
- * The pull request an action names, with what its marker says, or why it is not one to act
- * on: only an open pull request of this plugin into the base branch of the session is. One
- * into another branch belongs to the runs for that branch, and a commit built on this one
- * would carry this branch into it.
+ * The pull request an action names, with what its marker says. Only an open pull request of
+ * this plugin into the base branch of the session is one to act on: one into another branch
+ * belongs to the runs for that branch, and a commit built on this one would carry this
+ * branch into it.
  */
-const ownPullRequest = (context: Context, number: unknown): { pullRequest: PullRequest; marker: Marker } | string => {
+const ownPullRequest = (context: Context, number: unknown): { pullRequest: PullRequest; marker: Marker } => {
   const pullRequest = fetchPullRequest(assertNumber(number));
   const marker = decodeMarker(pullRequest.body);
   if (pullRequest.state !== 'OPEN' || marker === null || !isOwn(context, pullRequest) || pullRequest.baseRefName !== context.session.baseRef) {
-    return `#${pullRequest.number} is not an open pull request into ${context.session.baseRef} that ${context.publisher} opened with this plugin.`;
+    throw new Skip(`#${pullRequest.number} is not an open pull request into ${context.session.baseRef} that ${context.publisher} opened with this plugin.`);
   }
   return { pullRequest, marker };
 };
@@ -626,20 +596,17 @@ const open = (context: Context, action: OpenAction): Outcome => {
   if (action.pullRequest === null) {
     const reason = current === null ? null : whyNotReplaceable(context, branch, current);
     if (reason !== null) {
-      return outcome(action, 'skipped', reason);
+      throw new Skip(reason);
     }
   } else {
     const own = ownPullRequest(context, action.pullRequest);
-    if (typeof own === 'string') {
-      return outcome(action, 'skipped', own);
-    }
     existing = own.pullRequest;
     held = held || (action.kind === 'isolated' && own.marker.held === true);
     if (existing.headRefName !== branch) {
-      return outcome(action, 'skipped', `#${existing.number} is not a pull request from the branch ${branch}.`);
+      throw new Skip(`#${existing.number} is not a pull request from the branch ${branch}.`);
     }
     if (own.marker.kind !== action.kind || own.marker.head !== existing.headRefOid || current !== existing.headRefOid) {
-      return outcome(action, 'skipped', `Someone else pushed to #${existing.number}, or it is of another kind than the action, so its branch is not replaced.`);
+      throw new Skip(`Someone else pushed to #${existing.number}, or it is of another kind than the action, so its branch is not replaced.`);
     }
   }
 
@@ -747,18 +714,14 @@ const waitingBody = (pullRequest: PullRequest, marker: Marker, head: string): st
 };
 
 const fix = (context: Context, action: FixAction): Outcome => {
-  const own = ownPullRequest(context, action.pullRequest);
-  if (typeof own === 'string') {
-    return outcome(action, 'skipped', own);
-  }
-  const { pullRequest, marker } = own;
+  const { pullRequest, marker } = ownPullRequest(context, action.pullRequest);
   const files = actionFiles(context.directory, action.id);
   const warnings: string[] = [];
   if (marker.kind !== 'isolated') {
-    return outcome(action, 'skipped', `#${pullRequest.number} is not an isolated pull request, and a fix only goes to one.`);
+    throw new Skip(`#${pullRequest.number} is not an isolated pull request, and a fix only goes to one.`);
   }
   if (pullRequest.headRefOid !== action.head || marker.head !== action.head) {
-    return outcome(action, 'skipped', `#${pullRequest.number} has changed since the fix was written, so the fix is not pushed.`);
+    throw new Skip(`#${pullRequest.number} has changed since the fix was written, so the fix is not pushed.`);
   }
 
   const message = withSemanticPrefix(assertText(action.fixMessage, 'message for its fix'), marker.title);
@@ -781,13 +744,9 @@ const fix = (context: Context, action: FixAction): Outcome => {
 };
 
 const rebase = (context: Context, action: RebaseAction): Outcome => {
-  const own = ownPullRequest(context, action.pullRequest);
-  if (typeof own === 'string') {
-    return outcome(action, 'skipped', own);
-  }
-  const { pullRequest, marker } = own;
+  const { pullRequest, marker } = ownPullRequest(context, action.pullRequest);
   if (pullRequest.headRefOid !== action.head || marker.head !== action.head) {
-    return outcome(action, 'skipped', `#${pullRequest.number} has changed since the session began.`);
+    throw new Skip(`#${pullRequest.number} has changed since the session began.`);
   }
 
   git(['fetch', '--quiet', 'origin', pullRequest.headRefName]);
@@ -797,7 +756,7 @@ const rebase = (context: Context, action: RebaseAction): Outcome => {
     return picked.status === 0 ? git(['rev-parse', 'HEAD'], worktree) : null;
   });
   if (head === null) {
-    return outcome(action, 'skipped', `The commits of #${pullRequest.number} do not apply to the base branch any more. The next run rebuilds the branch.`);
+    throw new Skip(`The commits of #${pullRequest.number} do not apply to the base branch any more. The next run rebuilds the branch.`);
   }
   if (context.dryRun) {
     return outcome(action, 'done', `Would move #${pullRequest.number} onto the base branch.`);
@@ -811,13 +770,9 @@ const rebase = (context: Context, action: RebaseAction): Outcome => {
 };
 
 const close = (context: Context, action: CloseAction): Outcome => {
-  const own = ownPullRequest(context, action.pullRequest);
-  if (typeof own === 'string') {
-    return outcome(action, 'skipped', own);
-  }
-  const { pullRequest, marker } = own;
+  const { pullRequest, marker } = ownPullRequest(context, action.pullRequest);
   if (marker.head !== pullRequest.headRefOid) {
-    return outcome(action, 'skipped', `#${pullRequest.number} no longer holds what this plugin pushed, so it is not closed.`);
+    throw new Skip(`#${pullRequest.number} no longer holds what this plugin pushed, so it is not closed.`);
   }
   const reason = assertText(action.reason, 'reason');
   if (context.dryRun) {
@@ -834,18 +789,14 @@ const close = (context: Context, action: CloseAction): Outcome => {
 };
 
 const rerun = (context: Context, action: RerunAction): Outcome => {
-  const own = ownPullRequest(context, action.pullRequest);
-  if (typeof own === 'string') {
-    return outcome(action, 'skipped', own);
-  }
-  const { pullRequest } = own;
+  const { pullRequest } = ownPullRequest(context, action.pullRequest);
   // Only runs of the commit the pull request is at: the ids come from the session.
   const runs = (Array.isArray(action.runs) ? action.runs.map((id) => assertNumber(id)) : []).filter((id) => {
     const viewed = run('gh', ['run', 'view', String(id), '--json', 'headSha', '--jq', '.headSha']);
     return viewed.status === 0 && viewed.stdout.trim() === pullRequest.headRefOid;
   });
   if (runs.length === 0) {
-    return outcome(action, 'skipped', `None of the workflow runs is one of the commit #${pullRequest.number} is at.`);
+    throw new Skip(`None of the workflow runs is one of the commit #${pullRequest.number} is at.`);
   }
   if (context.dryRun) {
     return outcome(action, 'done', `Would run the failed jobs of ${runs.length} workflow run(s) of #${pullRequest.number} again.`);
@@ -862,11 +813,7 @@ const rerun = (context: Context, action: RerunAction): Outcome => {
 };
 
 const handOver = (context: Context, action: CommentAction): Outcome => {
-  const own = ownPullRequest(context, action.pullRequest);
-  if (typeof own === 'string') {
-    return outcome(action, 'skipped', own);
-  }
-  const { pullRequest, marker } = own;
+  const { pullRequest, marker } = ownPullRequest(context, action.pullRequest);
   const notes = readNotes(context, action.id);
   if (notes === '') {
     throw new Error('There are no notes to post. Write what was found to the notes file of the action.');
@@ -976,45 +923,38 @@ const main = (): number => {
     allowPositionals: true,
   });
   const [target] = positionals;
-  if (target === undefined) {
-    process.stderr.write('Usage: node publish.ts <session directory> [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>]\n');
-    return 1;
-  }
 
   try {
+    if (target === undefined) {
+      throw new Error('Usage: node publish.ts <session directory> [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>]');
+    }
     const directory = path.resolve(target);
     const session = readSession(directory);
     const dryRun = values['dry-run'];
     const repository = currentRepository();
     if (repository.name !== session.repository) {
-      process.stderr.write(`The session is of ${session.repository}, but this directory is a clone of ${repository.name}.\n`);
-      return 1;
+      throw new Error(`The session is of ${session.repository}, but this directory is a clone of ${repository.name}.`);
     }
     if (run('git', ['config', 'user.name']).stdout.trim() === '' || run('git', ['config', 'user.email']).stdout.trim() === '') {
-      process.stderr.write('git has no user.name or user.email to commit with. Set both, for example to the identity of the GitHub App that pushes.\n');
-      return 1;
+      throw new Error('git has no user.name or user.email to commit with. Set both, for example to the identity of the GitHub App that pushes.');
     }
     // Both are passed to git, which would read a value that starts with a dash as an option.
     if (typeof session.baseRef !== 'string' || run('git', ['check-ref-format', '--branch', session.baseRef]).status !== 0) {
-      process.stderr.write('The session names no valid base branch.\n');
-      return 1;
+      throw new Error('The session names no valid base branch.');
     }
     if (typeof session.baseSha !== 'string' || !/^[0-9a-f]{40,64}$/.test(session.baseSha)) {
-      process.stderr.write('The session names no commit it began on.\n');
-      return 1;
+      throw new Error('The session names no commit it began on.');
     }
     // Not from the session: it would otherwise choose which branch its pull requests go into.
     const expectedBase = values.base ?? repository.defaultBranch;
     if (session.baseRef !== expectedBase) {
-      process.stderr.write(`The session is for the base branch ${session.baseRef}, but this run publishes to ${expectedBase}. Pass --base when another branch than the default one is meant.\n`);
-      return 1;
+      throw new Error(`The session is for the base branch ${session.baseRef}, but this run publishes to ${expectedBase}. Pass --base when another branch than the default one is meant.`);
     }
     // Whose pull requests are this plugin's own: those of the account this run writes as.
     // A session that took another account's for its own was planned without knowing them.
     const publisher = tokenAccount();
     if (session.author !== publisher) {
-      process.stderr.write(`The session was prepared for the pull requests of ${String(session.author)}, but this run publishes as ${publisher}. Name ${publisher} in DEPENDENCY_UPDATER_AUTHOR where the session is prepared.\n`);
-      return 1;
+      throw new Error(`The session was prepared for the pull requests of ${String(session.author)}, but this run publishes as ${publisher}. Name ${publisher} in DEPENDENCY_UPDATER_AUTHOR where the session is prepared.`);
     }
     // Not from the session either: it would otherwise choose what it is held to. A session
     // of the `fix` skill is prepared next to code of the dependencies, and is the fix of one
@@ -1023,24 +963,20 @@ const main = (): number => {
     let about: Context['about'] = null;
     if (named === undefined) {
       if (session.kind !== 'update' || (session.pullRequest ?? null) !== null) {
-        process.stderr.write('The session is not one of the `update` skill. Name the pull request a `fix` session is about with --pull-request.\n');
-        return 1;
+        throw new Error('The session is not one of the `update` skill. Name the pull request a `fix` session is about with --pull-request.');
       }
     } else {
       if (session.kind !== 'fix') {
-        process.stderr.write('--pull-request names the pull request a session of the `fix` skill is about, and this session is not one.\n');
-        return 1;
+        throw new Error('--pull-request names the pull request a session of the `fix` skill is about, and this session is not one.');
       }
       const found = findNamedPullRequest(named, expectedBase);
       if (!new URL(found.url).pathname.toLowerCase().startsWith(`/${repository.name.toLowerCase()}/`) || session.pullRequest?.number !== found.number) {
-        process.stderr.write(`The session is not about ${found.url}, which is the pull request this run was started for.\n`);
-        return 1;
+        throw new Error(`The session is not about ${found.url}, which is the pull request this run was started for.`);
       }
       const pullRequest = fetchPullRequest(found.number);
       const marker = decodeMarker(pullRequest.body);
       if (pullRequest.isCrossRepository || !isOpenedBy(pullRequest, publisher) || marker === null) {
-        process.stderr.write(`${found.url} is not a pull request that ${publisher} opened with this plugin, so there is nothing of this plugin to fix in it.\n`);
-        return 1;
+        throw new Error(`${found.url} is not a pull request that ${publisher} opened with this plugin, so there is nothing of this plugin to fix in it.`);
       }
       about = { pullRequest, marker };
     }
@@ -1056,18 +992,15 @@ const main = (): number => {
       publisher,
     };
     if (run('git', ['cat-file', '-e', `${session.baseSha}^{commit}`]).status !== 0) {
-      process.stderr.write(`The commit ${session.baseSha} the session began on is not in this clone. Fetch the whole history of ${session.baseRef}.\n`);
-      return 1;
+      throw new Error(`The commit ${session.baseSha} the session began on is not in this clone. Fetch the whole history of ${session.baseRef}.`);
     }
     if (run('git', ['merge-base', '--is-ancestor', session.baseSha, context.baseHead]).status !== 0) {
-      process.stderr.write(`The commit ${session.baseSha} the session began on is not part of ${session.baseRef}.\n`);
-      return 1;
+      throw new Error(`The commit ${session.baseSha} the session began on is not part of ${session.baseRef}.`);
     }
     // The branches are built on that commit, and its workflows run when they are pushed. An
     // earlier commit of the base branch may hold workflows that were changed for a reason.
     if (run('git', ['diff', '--quiet', session.baseSha, context.baseHead, '--', '.github']).status !== 0) {
-      process.stderr.write(`The files under .github/ of ${session.baseRef} are no longer what they were at ${session.baseSha}, where the session began. Start the session again.\n`);
-      return 1;
+      throw new Error(`The files under .github/ of ${session.baseRef} are no longer what they were at ${session.baseSha}, where the session began. Start the session again.`);
     }
 
     const outcomes: Outcome[] = [];
@@ -1088,7 +1021,7 @@ const main = (): number => {
       try {
         outcomes.push(publish(context, action));
       } catch (error) {
-        outcomes.push(outcome(action, 'failed', errorMessage(error)));
+        outcomes.push(outcome(action, error instanceof Skip ? 'skipped' : 'failed', errorMessage(error)));
       }
     }
     // A group is what the `update` skill builds, so a workflow that fixes starts it when a
@@ -1103,12 +1036,22 @@ const main = (): number => {
 
     const count = (result: Outcome['result']): number => outcomes.filter((outcome) => outcome.result === result).length;
     process.stdout.write(`${JSON.stringify({ dryRun, publisher, outcomes }, null, 2)}\n`);
-    process.stdout.write(`${PUBLISHED_LINE_PREFIX}${count('done')} done, ${count('skipped')} skipped, ${count('failed')} failed${dryRun ? ' (dry run)' : ''}\n`);
+    process.stdout.write(`Published: ${count('done')} done, ${count('skipped')} skipped, ${count('failed')} failed${dryRun ? ' (dry run)' : ''}\n`);
 
-    // The directory is how stop-hook.ts tells that a session was started and not published yet.
-    if (!dryRun && session.publish === 'skill' && count('failed') === 0) {
-      rmSync(directory, { recursive: true, force: true });
-      run('git', ['worktree', 'prune']);
+    // How stop-hook.ts tells that a session was started and not published yet: the directory
+    // is there, without this file. A session with a failure is kept for whoever looks into it.
+    if (!dryRun && session.publish === 'skill') {
+      if (count('failed') === 0) {
+        rmSync(directory, { recursive: true, force: true });
+        run('git', ['worktree', 'prune']);
+      } else {
+        try {
+          // Created and never opened: the session wrote the directory, and a link in it is not followed.
+          writeFileSync(path.join(directory, PUBLISHED_FILE_NAME), '', { flag: 'wx' });
+        } catch {
+          // It is there from an earlier run.
+        }
+      }
     }
     return count('failed') === 0 ? 0 : 1;
   } catch (error) {

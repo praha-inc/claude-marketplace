@@ -10,8 +10,7 @@
  *
  * - `begin` creates the worktree: at the base branch for an action that opens a pull
  *   request, and at the head of the pull request for one that fixes it. For a group with
- *   updates to review, it reads what changed in them between the two versions, splits the
- *   review into units, and writes the file each unit is given.
+ *   updates to review, it prints them in a few words, for the review to be split into units.
  * - `verify` checks that the updates of an `open` action were applied, by asking Renovate
  *   again in the worktree: an update that was applied is no longer reported. For a group it
  *   also checks that its updates were reviewed, which review.ts records, and that none the
@@ -27,11 +26,10 @@
  * The two patches become two commits, so that a reviewer can read the fix apart from the
  * update it belongs to.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { saveChanges } from './changes.ts';
 import { detect, detectedKeys, isExactVersion } from './detect.ts';
 import {
   actionFiles,
@@ -39,17 +37,15 @@ import {
   findAction,
   git,
   gitRaw,
+  namesToReview,
   readSession,
   removeWorktree,
   rewritesDeclaration,
   run,
-  slug,
   updateKey,
-  writeSession,
+  updateSession,
 } from './shared.ts';
-import { reviewUnits } from './units.ts';
 
-import type { Changes } from './changes.ts';
 import type { Action, FixAction, OpenAction, Session } from './shared.ts';
 
 /** The identity of the commit that marks, inside the worktree only, where the update ends. */
@@ -62,13 +58,29 @@ const USAGE = [
   '       node work.ts abandon <session directory> <action> <reason>',
 ].join('\n');
 
-/** The names of the dependencies of a group that its review has to look at, or none when it is done. */
-const namesToReview = (action: OpenAction | FixAction): string[] => {
-  if (action.type !== 'open' || action.review === undefined || action.review.done) {
+/** How many of the files a dependency is declared in are named for whoever splits the review into units. */
+const FILES_SHOWN = 3;
+
+/**
+ * The dependencies of a group that its review has to look at, each in a few words: what
+ * whoever splits the review into units goes by.
+ */
+const toReview = (action: OpenAction | FixAction): Record<string, unknown>[] => {
+  if (action.type !== 'open') {
     return [];
   }
-  const pending = new Set(action.review.pending);
-  return [...new Set(action.updates.filter((update) => pending.has(updateKey(update))).map((update) => update.depName))];
+  return namesToReview(action).map((depName) => {
+    const own = action.updates.filter((update) => update.depName === depName);
+    const files = [...new Set(own.map((update) => update.packageFile))];
+    return {
+      depName,
+      updateTypes: [...new Set(own.map((update) => update.updateType))],
+      versions: [...new Set(own.map((update) => `${update.currentValue ?? ''} → ${update.newValue ?? update.newVersion ?? ''}`))],
+      files: files.slice(0, FILES_SHOWN),
+      ...(FILES_SHOWN < files.length ? { moreFiles: files.length - FILES_SHOWN } : {}),
+      sourceUrl: own.find((update) => update.sourceUrl !== null)?.sourceUrl ?? null,
+    };
+  });
 };
 
 const print = (value: unknown): void => {
@@ -104,8 +116,8 @@ const stagedPatch = (worktree: string): string => {
   return gitRaw(['diff', '--cached', '--binary', 'HEAD'], worktree);
 };
 
-const begin = async (directory: string, session: Session, action: OpenAction | FixAction): Promise<void> => {
-  const { worktree, review: reviewDirectory, changes: changesDirectory } = actionFiles(directory, action.id);
+const begin = (directory: string, session: Session, action: OpenAction | FixAction): void => {
+  const { worktree } = actionFiles(directory, action.id);
   if (existsSync(worktree)) {
     throw new Error(`The action ${action.id} was already begun in ${worktree}. Go on there, or abandon it first.`);
   }
@@ -116,41 +128,7 @@ const begin = async (directory: string, session: Session, action: OpenAction | F
   }
   git(['worktree', 'add', '--detach', worktree, start]);
 
-  // What whoever reviews the group is handed, so that its updates need not be retold: a file
-  // for each unit of the review, with the updates to look at, what changed in them between
-  // the two versions, and the other updates of the group in a few words.
-  const toReview = namesToReview(action);
-  const reviews: { file: string; dependencies: string[]; closely: boolean }[] = [];
-  if (action.type === 'open' && 0 < toReview.length) {
-    let changes: Changes[] | string;
-    try {
-      changes = await saveChanges(changesDirectory, action.updates, toReview);
-    } catch (error) {
-      // A review without the changes still looks at the repository.
-      changes = `What changed could not be read: ${errorMessage(error)}`;
-    }
-    rmSync(reviewDirectory, { recursive: true, force: true });
-    mkdirSync(reviewDirectory, { recursive: true });
-    for (const [index, unit] of reviewUnits(action.updates, toReview).entries()) {
-      const file = path.join(reviewDirectory, `${String(index + 1).padStart(2, '0')}-${slug(unit.label)}.json`);
-      const names = new Set(unit.names);
-      writeFileSync(file, `${JSON.stringify({
-        toReview: unit.names,
-        closely: unit.closely,
-        updates: action.updates.filter((update) => names.has(update.depName)),
-        others: action.updates.filter((update) => !names.has(update.depName)).map((update) => ({
-          depName: update.depName,
-          packageFile: update.packageFile,
-          currentValue: update.currentValue,
-          newValue: update.newValue,
-          updateType: update.updateType,
-        })),
-        changes: typeof changes === 'string' ? changes : changes.filter((entry) => names.has(entry.depName)),
-      }, null, 2)}\n`);
-      reviews.push({ file, dependencies: unit.names, closely: unit.closely });
-    }
-  }
-
+  const reviewed = toReview(action);
   print({
     worktree,
     action: action.id,
@@ -158,8 +136,8 @@ const begin = async (directory: string, session: Session, action: OpenAction | F
     ...(action.type === 'open'
       ? { kind: action.kind, branch: action.branch, title: action.title, updates: action.updates }
       : { pullRequest: action.pullRequest, branch: action.branch }),
-    // The units the new updates of a group are reviewed in before anything is applied, each with its file.
-    ...(0 < reviews.length ? { reviews } : {}),
+    // The new updates of a group, which are reviewed before anything is applied: units.ts takes the units they are looked at in.
+    ...(0 < reviewed.length ? { toReview: reviewed } : {}),
   });
 };
 
@@ -170,7 +148,7 @@ const verify = async (directory: string, session: Session, action: OpenAction): 
     throw new Error(`The updates of ${action.id} were already verified. What is changed now becomes its fix.`);
   }
   if (action.review !== undefined && !action.review.done) {
-    throw new Error(`The updates of ${action.id} were not reviewed. Look at them as the skill says, then record the result with review.ts, with --hold for each dependency that is held back.`);
+    throw new Error(`The updates of ${action.id} were not reviewed. Look at them as the skill says, then record the result with review.ts, naming each dependency that is held back.`);
   }
 
   const changed = changedFiles(files.worktree);
@@ -295,31 +273,41 @@ const end = (directory: string, session: Session, action: OpenAction | FixAction
     throw new Error(refusal);
   }
 
-  if (action.type === 'open' && action.kind === 'isolated') {
-    action.automerge = automerge;
-  }
-  action.fixMessage = fixed ? message : null;
   if (fixed) {
     writeFileSync(files.fixPatch, stagedPatch(files.worktree));
   }
-  action.status = 'prepared';
-  writeSession(directory, session);
+  // Recorded in the session as it is now: other actions may have ended since this command read it.
+  const pendingActions = updateSession(directory, (current) => {
+    const recorded = findAction(current, action.id);
+    if (recorded.type !== 'open' && recorded.type !== 'fix') {
+      throw new Error(`The action ${action.id} is no longer one that is prepared.`);
+    }
+    if (recorded.type === 'open' && recorded.kind === 'isolated') {
+      recorded.automerge = automerge;
+    }
+    recorded.fixMessage = fixed ? message : null;
+    recorded.status = 'prepared';
+    return pending(current);
+  });
   removeWorktree(files.worktree);
 
-  print({ prepared: action.id, fixedFiles: changed, pendingActions: pending(session) });
+  print({ prepared: action.id, fixedFiles: changed, pendingActions });
 };
 
-const abandon = (directory: string, session: Session, action: Action, reason: string): void => {
+const abandon = (directory: string, action: Action, reason: string): void => {
   const files = actionFiles(directory, action.id);
   removeWorktree(files.worktree);
   rmSync(files.patch, { force: true });
   rmSync(files.fixPatch, { force: true });
   rmSync(files.carried, { force: true });
-  action.status = 'failed';
-  action.note = reason;
-  writeSession(directory, session);
+  const pendingActions = updateSession(directory, (current) => {
+    const recorded = findAction(current, action.id);
+    recorded.status = 'failed';
+    recorded.note = reason;
+    return pending(current);
+  });
 
-  print({ abandoned: action.id, pendingActions: pending(session) });
+  print({ abandoned: action.id, pendingActions });
 };
 
 const main = async (): Promise<number> => {
@@ -340,7 +328,7 @@ const main = async (): Promise<number> => {
       if (rest.length === 0) {
         throw new Error('Say why the action is abandoned.');
       }
-      abandon(directory, session, action, rest.join(' '));
+      abandon(directory, action, rest.join(' '));
       return 0;
     }
     if (action.type !== 'open' && action.type !== 'fix') {
@@ -350,7 +338,7 @@ const main = async (): Promise<number> => {
       throw new Error(`The action ${id} is already ${action.status}.`);
     }
     if (command === 'begin') {
-      await begin(directory, session, action);
+      begin(directory, session, action);
       return 0;
     }
     if (!existsSync(actionFiles(directory, id).worktree)) {

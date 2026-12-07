@@ -7,6 +7,10 @@
  * runs there is nothing to do yet, and when none of them failed there is nothing to fix.
  * Where the base branch requires no check, all of them count.
  *
+ * One pull request is fixed although its checks pass: an update the review of its group
+ * held back because the code has to change with it, as long as no fix was pushed to it.
+ * What the review found is what no check runs, or the checks would have failed.
+ *
  * Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>] [--base <branch>]
  *        node fetch-state.ts --session <directory>
  *
@@ -34,6 +38,7 @@ import {
   isOpenedBy,
   MAX_FIX_ATTEMPTS,
   namedPullRequests,
+  notesOf,
   printSummary,
   publishingAccount,
   reprintSummary,
@@ -169,12 +174,16 @@ const main = (): number => {
       return stop('The pull request was already handed over to a person.', pullRequest);
     }
 
+    const fixAttempts = comments.filter((comment) => comment.includes(COMMENT_MARKERS.fix)).length;
+    // Held back until the code is changed, which nobody has tried yet.
+    const awaitsFix = marker.kind === 'isolated' && marker.held === true && marker.needsFix === true && fixAttempts === 0;
+
     const checks = judgeChecks(fetchChecks(repository.name, pullRequest.number));
     if (checks.running) {
       return stop(`${checks.required ? 'Required checks' : 'Checks'} of the pull request are still running.`, pullRequest);
     }
     const failingChecks = checks.failing;
-    if (failingChecks.length === 0) {
+    if (failingChecks.length === 0 && !awaitsFix) {
       return stop(`No ${checks.required ? 'required ' : ''}check of the pull request has failed.`, pullRequest);
     }
 
@@ -185,8 +194,12 @@ const main = (): number => {
       : path.resolve(values.output);
     mkdirSync(directory, { recursive: true });
     saveLogs(directory, failingChecks);
+    // What the review found, as the description of the pull request says it.
+    const findingsFile = path.join(directory, 'findings.md');
+    if (awaitsFix) {
+      writeFileSync(findingsFile, `${notesOf(pullRequest.body)}\n`);
+    }
 
-    const fixAttempts = comments.filter((comment) => comment.includes(COMMENT_MARKERS.fix)).length;
     const rerunDone = comments.some((comment) => comment.includes(COMMENT_MARKERS.rerun(pullRequest.headRefOid)));
     const session: Session = {
       tool: 'dependency-updater',
@@ -230,6 +243,8 @@ const main = (): number => {
         baseSha,
       },
       failingChecks,
+      // For an update that was held back until the code is changed: where the review says what has to change.
+      ...(awaitsFix ? { awaitsFix: { findingsFile } } : {}),
       // What decide.ts accepts for this pull request. Handing it over is always possible.
       allowed: {
         rerun: !rerunDone && failingChecks.some((check) => check.run !== null),

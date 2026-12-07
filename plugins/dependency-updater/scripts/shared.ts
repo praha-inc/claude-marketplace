@@ -8,7 +8,7 @@
  * markers in its comments.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
@@ -51,6 +51,12 @@ export type Marker = {
   reviewed?: boolean;
   /** For an isolated pull request: the review of its group held the update back. */
   held?: boolean;
+  /**
+   * For a held pull request: it is held because the code of the repository has to change
+   * with the update, and for nothing else. The `fix` skill makes that change, also when the
+   * checks pass. One that is held for another reason waits for a decision.
+   */
+  needsFix?: boolean;
 };
 
 /** The look each update of a group gets before it is applied, which review.ts records. */
@@ -98,6 +104,8 @@ export type OpenAction = ActionBase & {
   withheld?: string[];
   /** For an isolated pull request: the review of its group held the update back. */
   held?: boolean;
+  /** For a held pull request: the code of the repository has to change with the update, and nothing else holds it. */
+  needsFix?: boolean;
 };
 
 /** Add a commit to the branch of an isolated pull request. */
@@ -198,6 +206,13 @@ export const SESSION_DIRECTORY_PREFIX = 'dependency-updater-';
 
 const SESSION_FILE_NAME = 'session.json';
 
+/** The name of the directory that marks, while it exists, that a command is changing the session file. */
+const SESSION_LOCK_NAME = 'session.lock';
+
+/** How long a command waits for another one to finish changing the session, and after how long a lock is taken for left behind, in milliseconds. */
+const LOCK_WAIT = 30_000;
+const LOCK_STALE = 10_000;
+
 /** The name of the file that keeps what the script that started the session printed. */
 const SUMMARY_FILE_NAME = 'summary.json';
 
@@ -291,6 +306,27 @@ export const decodeMarker = (body: string): Marker | null => {
     // A marker that was cut off or edited says nothing that can be relied on.
     return null;
   }
+};
+
+/** The line the description ends on, before the marker. What a person or the `fix` skill wrote stands above it. */
+export const FOOTER_START = '---\n<sub>Created by dependency-updater';
+
+/**
+ * The notes in a description publish.ts rendered: what stands between the table of the
+ * updates and the footer. They are kept when the pull request is rebuilt, because nothing
+ * else holds what was found out about the update, and they are where the `fix` skill
+ * starts from for an update that was held back until the code is changed.
+ */
+export const notesOf = (body: string): string => {
+  const text = body.replaceAll('\r\n', '\n');
+  const end = text.lastIndexOf(`\n\n${FOOTER_START}`);
+  const lines = end === -1 ? [] : text.slice(0, end).split('\n');
+  const table = lines.findIndex((line) => line.startsWith('|'));
+  if (table === -1) {
+    return '';
+  }
+  const after = lines.findIndex((line, index) => table < index && !line.startsWith('|'));
+  return after === -1 ? '' : lines.slice(after).join('\n').trim();
 };
 
 /** Puts the marker into a description: in place of the one it has, or at its end. */
@@ -534,7 +570,51 @@ export const readSession = (directory: string): Session => {
 };
 
 export const writeSession = (directory: string, session: Session): void => {
-  writeFileSync(sessionFile(directory), `${JSON.stringify(session, null, 2)}\n`);
+  // Written beside the file and moved over it, so that a command that reads the session meanwhile reads all of it.
+  const temporary = `${sessionFile(directory)}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(session, null, 2)}\n`);
+  renameSync(temporary, sessionFile(directory));
+};
+
+const sleep = (milliseconds: number): void => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+};
+
+/**
+ * Changes the session file while no other command does. The actions of a session are
+ * prepared by several agents at the same time, each of which ends with a command that
+ * records its action: without this, one would write back what it read before the other wrote.
+ */
+export const updateSession = <T>(directory: string, change: (session: Session) => T): T => {
+  const lock = path.join(directory, SESSION_LOCK_NAME);
+  const deadline = Date.now() + LOCK_WAIT;
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (error) {
+      if (!isRecord(error) || error['code'] !== 'EEXIST') {
+        throw error;
+      }
+    }
+    // The change itself takes a moment. A lock that is older was left behind by a command that was stopped.
+    const age = Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+    if (LOCK_STALE < age) {
+      rmSync(lock, { recursive: true, force: true });
+    } else if (deadline < Date.now()) {
+      throw new Error(`Another command has been changing ${sessionFile(directory)} for too long. Run this one again.`);
+    } else {
+      sleep(50);
+    }
+  }
+  try {
+    const session = readSession(directory);
+    const result = change(session);
+    writeSession(directory, session);
+    return result;
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
 };
 
 /**
@@ -601,12 +681,21 @@ export const actionFiles = (directory: string, id: string): { patch: string; fix
     // What an isolated pull request holds besides its update, to put back when it is rebuilt.
     carried: path.join(directory, `${id}.carried.patch`),
     notes: path.join(directory, `${id}.notes.md`),
-    // The directory of what the review of a group is given: a file for each part of it, with the updates to look at.
+    // The directory of what the review of a group is given: a file for each unit of it, with the updates to look at.
     review: path.join(directory, `${id}.review`),
     // The directory of what changed in the dependencies the review looks at, as their maintainers describe it.
     changes: path.join(directory, `${id}.changes`),
     worktree: path.join(directory, 'worktrees', id),
   };
+};
+
+/** The names of the dependencies of a group that its review has to look at, or none when it is done. */
+export const namesToReview = (action: Action): string[] => {
+  if (action.type !== 'open' || action.review === undefined || action.review.done) {
+    return [];
+  }
+  const pending = new Set(action.review.pending);
+  return [...new Set(action.updates.filter((update) => pending.has(updateKey(update))).map((update) => update.depName))];
 };
 
 /** The words before the subject of a title that follows Conventional Commits, such as `deps: `. */

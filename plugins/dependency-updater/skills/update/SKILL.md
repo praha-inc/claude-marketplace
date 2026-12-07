@@ -33,7 +33,7 @@ The script runs Renovate on the base branch as it is on the remote, reads the pu
 
 If the script fails, stop and report the error. Do not work out the updates yourself.
 
-If `actions` is empty, there is nothing to do. Say so, mention what is in `left` and `problems`, and stop.
+If `actions` is empty, there is nothing to do. Say so, mention what is in `left` and `problems`, and the dependencies in `skipped` that are left out because Claude Code does not let their file be edited, and stop.
 
 ## 2. Prepare each action
 

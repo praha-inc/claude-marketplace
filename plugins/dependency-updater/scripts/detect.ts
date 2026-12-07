@@ -124,7 +124,8 @@ const writeGlobalConfig = (file: string): void => {
     matchFileNames: [...PROTECTED_DIRECTORIES.map((name) => `**/${name}/**`), ...PROTECTED_FILES.map((name) => `**/${name}`)],
     force: { enabled: false },
   };
-  writeFileSync(file, `${JSON.stringify({ ...settings, packageRules: [rule] }, null, 2)}\n`);
+  const rules: unknown[] = Array.isArray(settings['packageRules']) ? settings['packageRules'] : [];
+  writeFileSync(file, `${JSON.stringify({ ...settings, packageRules: [...rules, rule] }, null, 2)}\n`);
 };
 
 const BRANCH_MESSAGE = 'generateBranchConfig';

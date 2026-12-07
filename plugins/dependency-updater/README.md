@@ -446,9 +446,11 @@ A lock file under `.github/`, such as the one of an action you keep there, is he
 
 Claude has to be allowed to edit those files. An organization can keep Claude Code from editing files under `.github/`, and then the edit is refused: Claude does not look for another way, the group that holds the update is not opened, and the result of the run says why. Allow it in the settings of your organization, or keep the dependencies of your workflows out of the plugin with your Renovate configuration.
 
+It follows that a dependency whose update only passes with another change to a workflow, such as a new input of an action, is isolated without a fix, and waits for you.
+
 ### Files Claude Code does not edit
 
-Claude Code has [protected paths](https://code.claude.com/docs/en/permission-modes#protected-paths): files that hold the state of the repository or its own configuration, which Claude may only write to when someone approves it. In a workflow nobody does, and no allowed tool changes that. Some of them are files Renovate updates:
+Claude Code has [protected paths](https://code.claude.com/docs/en/permission-modes#protected-paths): files that hold the state of the repository or its own configuration, which Claude may only write to when someone approves it. In a workflow nobody does, and no allowed tool changes that. Some of them are files Renovate updates, by itself or through a custom manager of your configuration:
 
 - `.mcp.json`, and what is under `.claude/`
 - `.devcontainer.json`, and what is under `.devcontainer/`
@@ -468,8 +470,6 @@ env:
   # Except what is in these files.
   RENOVATE_PACKAGE_RULES: '[{"matchFileNames":["**/.mcp.json"],"force":{"dependencyDashboardApproval":false}}]'
 ```
-
-It follows that a dependency whose update only passes with another change to a workflow, such as a new input of an action, is isolated without a fix, and waits for you.
 
 ### What merges on its own
 

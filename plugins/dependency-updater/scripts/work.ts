@@ -10,7 +10,8 @@
  *
  * - `begin` creates the worktree: at the base branch for an action that opens a pull
  *   request, and at the head of the pull request for one that fixes it. For a group with
- *   updates to review, it writes the file the review is given.
+ *   updates to review, it reads what changed in them between the two versions, and writes
+ *   the file the review is given.
  * - `verify` checks that the updates of an `open` action were applied, by asking Renovate
  *   again in the worktree: an update that was applied is no longer reported. For a group it
  *   also checks that its updates were reviewed, which review.ts records, and that none the
@@ -30,6 +31,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { saveChanges } from './changes.ts';
 import { detect, detectedKeys, isExactVersion } from './detect.ts';
 import {
   actionFiles,
@@ -46,6 +48,7 @@ import {
   writeSession,
 } from './shared.ts';
 
+import type { Changes } from './changes.ts';
 import type { Action, FixAction, OpenAction, Session } from './shared.ts';
 
 /** The identity of the commit that marks, inside the worktree only, where the update ends. */
@@ -95,8 +98,8 @@ const stagedPatch = (worktree: string): string => {
   return gitRaw(['diff', '--cached', '--binary', 'HEAD'], worktree);
 };
 
-const begin = (directory: string, session: Session, action: OpenAction | FixAction): number => {
-  const { worktree } = actionFiles(directory, action.id);
+const begin = async (directory: string, session: Session, action: OpenAction | FixAction): Promise<number> => {
+  const { worktree, review: reviewFile, changes: changesDirectory } = actionFiles(directory, action.id);
   if (existsSync(worktree)) {
     process.stderr.write(`The action ${action.id} was already begun in ${worktree}. Go on there, or abandon it first.\n`);
     return 1;
@@ -108,11 +111,18 @@ const begin = (directory: string, session: Session, action: OpenAction | FixActi
   }
   git(['worktree', 'add', '--detach', worktree, start]);
 
-  // What whoever reviews the group is handed, so that its updates need not be retold.
+  // What whoever reviews the group is handed, so that its updates need not be retold: the
+  // updates, which of them to look at, and what changed in those between the two versions.
   const toReview = action.type === 'open' ? namesToReview(action) : [];
-  const reviewFile = actionFiles(directory, action.id).review;
   if (action.type === 'open' && 0 < toReview.length) {
-    writeFileSync(reviewFile, `${JSON.stringify({ toReview, updates: action.updates }, null, 2)}\n`);
+    let changes: Changes[] | string;
+    try {
+      changes = await saveChanges(changesDirectory, action.updates, toReview);
+    } catch (error) {
+      // A review without the changes still looks at the repository.
+      changes = `What changed could not be read: ${errorMessage(error)}`;
+    }
+    writeFileSync(reviewFile, `${JSON.stringify({ toReview, updates: action.updates, changes }, null, 2)}\n`);
   }
 
   print({
@@ -341,7 +351,7 @@ const main = async (): Promise<number> => {
 
     switch (command) {
       case 'begin': {
-        return begin(directory, session, action);
+        return await begin(directory, session, action);
       }
       case 'verify': {
         if (action.type !== 'open') {

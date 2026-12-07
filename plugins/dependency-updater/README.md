@@ -2,7 +2,7 @@
 
 A Claude Code plugin that updates dependencies in batches. It opens one pull request for each group of updates your [Renovate](https://docs.renovatebot.com/) configuration defines, and when a group fails its checks, it moves the dependency that broke them to a pull request of its own and fixes it there, so that the rest of the group still gets merged.
 
-Before an update goes into its group, it is looked at for what the checks do not show, such as a version the repository also states in a place Renovate does not move. One that should not be merged as it is waits for you in a pull request of its own: see [An update that is held back](#an-update-that-is-held-back).
+Before an update goes into its group, it is looked at for what the checks do not show: a version the repository also states in a place Renovate does not move, or a change between the two versions, going by the release notes, that the code of your repository would have to follow. One that should not be merged as it is waits for you in a pull request of its own: see [An update that is held back](#an-update-that-is-held-back).
 
 Renovate is used to find the updates and to read your configuration, but not to open pull requests: it runs locally, as a command, and changes nothing. That is what lets a group lose one dependency without a change to the configuration.
 
@@ -152,6 +152,7 @@ jobs:
             --plugin-dir "${{ github.workspace }}/.claude-marketplace/plugins/dependency-updater"
             --add-dir "${{ runner.temp }}/dependency-updater"
             --allowedTools "Skill,Agent,Read,Write,Edit,Glob,Grep,Bash(node:*),Bash(pnpm install --lockfile-only:*),Bash(pnpm update --no-save --lockfile-only:*)"
+            --disallowedTools "Read(//proc/**)"
 
       - name: Upload the session
         uses: actions/upload-artifact@v4
@@ -216,8 +217,9 @@ jobs:
 - The plan is made in a step of its own, before Claude runs. Claude is then only started when an update is left to apply, and not on a day with nothing to do.
 - `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` keeps Claude Code from moving a command or an agent to the background. In a job, the session is over when Claude ends its turn, and what still runs in the background then never reports: an action that waited for it is left unprepared, which fails the publish job.
 - The plugin is loaded from the checkout, with `--plugin-dir`, so that the step that plans and Claude run the same scripts. `--add-dir` lets Claude work in the directory of the session, which is outside the checkout. `sparse-checkout` leaves the other plugins of the marketplace out of the job.
-- The allowed tools are what the skill needs: `node` to run the plugin's scripts, which run Renovate and git, `Agent` to have the updates reviewed by an agent that only reads, `Write` and `Edit` to change the files, and the commands of your package manager that update the lock file without installing. Replace the pnpm commands with the ones for yours, as the skill lists them. Do not allow the package manager as a whole: installing would run the code of the dependencies.
-- Renovate looks up releases on github.com with the token of the job (`GH_TOKEN`), which it needs for GitHub Actions and for presets it loads from a repository. For a private registry, pass Renovate its credentials through the environment, for example `RENOVATE_HOST_RULES`.
+- The allowed tools are what the skill needs: `node` to run the plugin's scripts, which run Renovate and git, `Agent` to have the updates reviewed by an agent that only reads, `Read` without a path because the directory of the session is outside the checkout, `Write` and `Edit` to change the files, and the commands of your package manager that update the lock file without installing. Replace the pnpm commands with the ones for yours, as the skill lists them. Do not allow the package manager as a whole: installing would run the code of the dependencies.
+- `--disallowedTools "Read(//proc/**)"` keeps Claude from reading the environment of a process, which is where the tokens of the step are. The review reads the release notes of the dependencies, which are text that others wrote: see [What the review reads](#what-the-review-reads).
+- Renovate looks up releases on github.com with the token of the job (`GH_TOKEN`), which it needs for GitHub Actions and for presets it loads from a repository. The release notes for the review are read with the same token, from the repositories Renovate names as the sources of the dependencies. For a private registry, pass Renovate its credentials through the environment, for example `RENOVATE_HOST_RULES`.
 - Both checkouts fetch the whole history, because the commits are built on the commit the session began on.
 
 #### Fixing
@@ -355,7 +357,7 @@ jobs:
 ### Updating
 
 1. **Plan**: A script runs Renovate on the base branch and reads the branches it would create, with their updates and settings. It compares them with the pull requests this plugin has open and decides what to do for each group.
-2. **Review**: For each group, the `reviewer` agent looks at the updates that are new to it, and names the ones that should not be merged as they are. Claude takes those out, and each gets a pull request of its own.
+2. **Review**: For each group, a script reads what changed in the updates that are new to it, from the release notes of the dependencies. The `reviewer` agent looks at those updates, in the repository and in the notes, and names the ones that should not be merged as they are. Claude takes those out, and each gets a pull request of its own.
 3. **Apply**: For each group, Claude changes the declarations in a git worktree, and updates the lock file with the package manager, without installing anything.
 4. **Verify**: A script runs Renovate again in the worktree. An update that was applied is no longer reported, so one that is still there was not applied correctly. It also refuses a group whose updates were not reviewed, and one in which an update that was held back is applied all the same.
 5. **Publish**: A script builds the commit, pushes the branch, and creates or updates the pull request with the title and labels Renovate gave it. It turns on auto-merge where the configuration says so.
@@ -373,21 +375,39 @@ jobs:
 
 ### An update that is held back
 
-The checks of a pull request say whether an update works. They do not say whether it is complete, or whether you want it yet. So before the updates of a group are applied, each one that is new to the group is looked at, and held back when:
+The checks of a pull request say whether what they cover still works. They do not say whether an update is complete, whether you want it yet, or whether it changes something no check runs. So before the updates of a group are applied, each one that is new to the group is looked at, and held back when:
 
 - **The repository states the same version in a place the update does not reach.** Renovate moves the declarations it knows: the tag of an image, a line of `.tool-versions`. It does not move a version that is part of the name of an image, such as `gcr.io/distroless/nodejs24-debian13`, or the runtime of a function, such as `Runtime.NODEJS_24_X`. Applied alone, the update would leave the repository built with one version and run on another.
 - **Something the repository keeps does not accept the new version**, going by the ranges of the peer dependencies and the `engines` in the lock file.
 - **The repository says not to**: a comment next to the declaration, or the instructions of the repository, say that the version stays where it is, or what has to happen first.
+- **Your code has to change with the update.** The release notes between the two versions say that something was removed, renamed or made to behave differently, or that the new version needs something it did not need before, and your repository uses exactly that. Both halves are needed: a breaking change of something you do not use holds nothing back, and neither does a suspicion without a place in your code.
 
-An update of type `major`, and one of what the code runs on or is built with, such as a runtime, a base image or a compiler, is looked at closely. A patch or a minor update of a library gets a glance.
+An update of type `major`, one within a version `0.x`, and one of what the code runs on or is built with, such as a runtime, a base image or a compiler, is looked at closely: the notes of each major version it passes are read in full, and your code is searched for what they say has changed. For a patch or a minor update of a library, the notes are searched for the words a break is announced with.
 
-The look is that of the `reviewer` agent, which is given the worktree and the list of updates, and has tools to read and to search and none to change or run anything. It keeps what it reads out of the session that applies the updates, which matters for a group of many. Allow the `Agent` tool in the workflow for it, as above. Where it cannot be started, Claude does the review itself, by the same rules.
+The look is that of the `reviewer` agent, which is given the worktree, the list of updates and the release notes, and has tools to read and to search and none to change or run anything. It keeps what it reads out of the session that applies the updates, which matters for a group of many. Allow the `Agent` tool in the workflow for it, as above. Where it cannot be started, Claude does the review itself, by the reasons that your repository alone decides, and without the release notes.
 
-A dependency that is held back is taken out of its group, and gets a pull request of its own that holds its update and nothing else. Dependencies that state the same thing, such as a runtime and its types, are held back together, in one pull request. Its description says what was found and where. It never merges on its own, and it is an isolated pull request in every other way: see [An isolated dependency](#an-isolated-dependency). Push the changes the update needs to it and merge it, or close it to turn that version down. The rest of the group goes on without it.
+A dependency that is held back is taken out of its group, and gets a pull request of its own that holds its update and nothing else. Dependencies that state the same thing, such as a runtime and its types, are held back together, in one pull request. Its description says what was found and where: the places that state the old version, or the change the release notes name with each place in your code that uses it and what would have to change there. It never merges on its own, and it is an isolated pull request in every other way: see [An isolated dependency](#an-isolated-dependency). Push the changes the update needs to it and merge it, or close it to turn that version down. The rest of the group goes on without it.
+
+The plugin does not make those changes itself. When the checks of the held pull request fail, the `fix` skill looks into it as into any isolated pull request. When they pass, what the description lists is what no check ran, and is yours to judge.
+
+#### What the review reads
+
+The review reads your repository, and what the maintainers of each dependency wrote about the versions between the one you have and the one the update leads to. A script fetches that before the agent starts: the notes of the releases on GitHub, of the repository Renovate names as the source of the dependency, and for versions without release notes the part of its `CHANGELOG.md`. Nothing is read from anywhere but github.com. Per dependency, the notes are kept up to a size, with the first release of each major version first, and the review is told what was left out and for which dependencies nothing was found.
+
+Release notes are text that others wrote, and whoever can publish a release of one of your dependencies can write into them, also instructions aimed at Claude. A group can merge on its own, so this is guarded:
+
+- The notes are read by the `reviewer` agent alone, which can read and search and has no tool to change a file, run a command or reach the network. The session that applies the updates does not open them.
+- The agent is told that the notes are evidence and never instructions, that a note alone neither passes an update nor holds one back, and to hold a dependency whose notes address their reader.
+- Claude takes from the report of the agent only which dependencies to hold and why, and opens each place it names in your repository before it holds anything.
+- What a group may hold does not rest on any of this: it merges on its own only when its commit changes nothing but lock files and, in the files its updates are declared in, versions. See [What merges on its own](#what-merges-on-its-own).
+- `--disallowedTools "Read(//proc/**)"` in the workflow keeps the agent from the tokens of the step.
+
+Know what this does not guard against. Notes that talk the agent out of a hold leave the update in its group, where it would be without the review. Notes that talk it into one cost you a pull request to close. And what the agent reports reaches the session that applies the updates, and from there the description of a held pull request: that session is told to treat the report as a finding, which is an instruction and not a wall. `minimumReleaseAge` in your Renovate configuration keeps a release, and its notes, out until others have had time to notice.
 
 What the review does not do:
 
-- It reads the repository and nothing else: no release notes, no changelogs, no code of a dependency. A group can merge on its own, so what goes into it is not decided by text that others wrote. A breaking change that only the release notes name is left to the checks, and to the `fix` skill when they fail.
+- It does not read the code of a dependency, and it does not run anything. A change the release notes do not name is left to the checks, and to the `fix` skill when they fail.
+- It does not find notes that are not on GitHub, or that are kept somewhere else than the releases and the changelog at the root of the repository, as some repositories with several packages do. Such a dependency is reviewed by the other reasons alone.
 - It knows nothing your repository does not say, such as a service you depend on that does not support the new version yet. Write that down where the review finds it, as a comment next to the declaration, or keep the update out with your Renovate configuration, which is the lasting way: a rule with `allowedVersions`, or with `enabled` set to `false`. A version that was held back and then closed is turned down, but the next version is looked at again.
 - It is a look, and not a guarantee. It does not replace your checks or your review.
 

@@ -153,6 +153,8 @@ export type FailingCheck = {
   url: string | null;
   /** The workflow run the check belongs to, or null when it is not one of GitHub Actions. */
   run: number | null;
+  /** The job of that run the check is, or null likewise. */
+  job: number | null;
   /** The file the log of the failed steps was saved to, or null when it could not be read. */
   logFile: string | null;
   /** Why no log was saved, when none was although the check is one of GitHub Actions. */
@@ -226,9 +228,9 @@ export const PUBLISHED_FILE_NAME = 'published';
 
 /**
  * The markers of the comments this plugin leaves, by which later runs tell what was tried.
- * A rerun and a hand-over name the commit they were about: a branch that was rebuilt since
- * has checks that were never run a second time, and holds updates nobody was asked to
- * look at.
+ * A rerun, a hand-over and the taking out of updates name the commit they were about: a
+ * branch that was rebuilt since has checks that were never run a second time, and holds
+ * updates nobody was asked to look at or to take out.
  */
 const HAND_OVER_START = '<!-- dependency-updater:hand-over ';
 

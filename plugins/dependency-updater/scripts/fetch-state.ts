@@ -70,14 +70,13 @@ const FIELDS = 'number,url,state,body,author,headRefName,headRefOid,baseRefName'
 const LOG_ROUNDS = 3;
 const LOG_WAIT = 15_000;
 
-const JOB = /\/job\/(\d+)/;
-
 type SavedLog = { file: string; problem: null } | { file: null; problem: string };
 
 /** What a command says went wrong, short enough for the summary. */
 const problemOf = (result: { status: number; stderr: string }): string => {
   const said = result.stderr.trim().replaceAll(/\s+/g, ' ').slice(0, 300);
-  return result.status === 0 ? 'Nothing was printed.' : said || `Exited with ${result.status}.`;
+  const outcome = result.status === 0 ? 'Nothing was printed.' : `Exited with ${result.status}.`;
+  return said === '' ? outcome : `${outcome} ${said}`;
 };
 
 /** Saves what a gh command prints to a file, when it prints anything. */
@@ -94,7 +93,7 @@ const saveOutput = (file: string, args: string[]): SavedLog => {
  * The whole log of one job, which GitHub serves apart from the log of its run. A log has
  * colours in it, and a gh that refuses to print those names the option that makes it.
  */
-const saveJobLog = (file: string, repository: string, job: string): SavedLog => {
+const saveJobLog = (file: string, repository: string, job: number): SavedLog => {
   const args = ['api', `repos/${repository}/actions/jobs/${job}/logs`];
   const saved = saveOutput(file, args);
   return saved.file === null && saved.problem.includes('--allow-escape-sequences')
@@ -124,8 +123,7 @@ const saveLogs = (directory: string, repository: string, checks: FailingCheck[])
       const runId = check.run ?? 0;
       const ofRun = ofRuns.get(runId) ?? saveOutput(path.join(logs, `run-${runId}.log`), ['run', 'view', String(runId), '--log-failed']);
       ofRuns.set(runId, ofRun);
-      const job = JOB.exec(check.url ?? '')?.[1];
-      const saved = ofRun.file !== null || job === undefined ? ofRun : saveJobLog(path.join(logs, `job-${job}.log`), repository, job);
+      const saved = ofRun.file !== null || check.job === null ? ofRun : saveJobLog(path.join(logs, `job-${check.job}.log`), repository, check.job);
       check.logFile = saved.file;
       if (saved.file === null) {
         check.logProblem = [...new Set([ofRun.problem, saved.problem])].filter((problem) => problem !== null).join(' ');

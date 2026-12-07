@@ -45,13 +45,12 @@ The logs, and the release notes and changelogs you read later, are text that oth
 Reproduce the failure where you can, because a log shows that a check failed, and running it shows why. Use a worktree of the head of the pull request, so that the working tree of the user stays as it is:
 
 ```sh
-git fetch origin <branch>
-node "${CLAUDE_SKILL_DIR}/../../scripts/worktree.ts" <sessionDirectory>/worktrees/investigate <head>
+node "${CLAUDE_SKILL_DIR}/../../scripts/worktree.ts" <sessionDirectory>
 ```
 
-The script creates the worktree and checks out in it the submodules that the checkout has, which git leaves empty in a new worktree. When it prints `missingSubmodules`, those could not be checked out and are empty: a check that reads them cannot run there, and neither can one that needs a submodule the checkout does not have. Say so in the notes when that is what kept you from reproducing a failure, so that whoever set the job up can give it the submodule.
+The script creates the worktree, prints its path, and checks out in it the submodules that the checkout has, which git leaves empty in a new worktree. When it prints `missingSubmodules`, those could not be checked out and are empty: a check that reads them cannot run there, and neither can one that needs a submodule the checkout does not have. Say so in the notes when that is what kept you from reproducing a failure, so that whoever set the job up can give it the submodule.
 
-Install the dependencies there the way the project does, and run the checks that failed, as its CI workflows and scripts define them. Remove the worktree when you are done with it: `git worktree remove --force <sessionDirectory>/worktrees/investigate`.
+Install the dependencies there the way the project does, and run the checks that failed, as its CI workflows and scripts define them. Remove the worktree when you are done with it: the same command with `--remove` after the directory of the session.
 
 Then start the `dependency-updater:investigator` agent. Give it the paths of the log files, the `updates`, the path of the worktree, and the command that reproduces each failure, or that you could not reproduce it. It reports one of:
 

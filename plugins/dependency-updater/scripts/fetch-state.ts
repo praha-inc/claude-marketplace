@@ -115,15 +115,14 @@ const main = (): number => {
     allowPositionals: true,
   });
   const [target] = positionals;
-  if (target === undefined && values.session === undefined) {
-    process.stderr.write('Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>] [--base <branch>]\n       node fetch-state.ts --session <directory>\n');
-    return 1;
-  }
 
   try {
-    if (values.session !== undefined || target === undefined) {
-      reprintSummary(path.resolve(values.session ?? ''), 'fix');
+    if (values.session !== undefined) {
+      reprintSummary(path.resolve(values.session), 'fix');
       return 0;
+    }
+    if (target === undefined) {
+      throw new Error('Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>] [--base <branch>]\n       node fetch-state.ts --session <directory>');
     }
 
     const repository = currentRepository();
@@ -137,8 +136,7 @@ const main = (): number => {
       return stop(`"${target}" names no pull request from a branch of this repository, or, as the name of a branch, no open one into ${base}. Pass --base when the branch goes into another one than the default.`);
     }
     if (1 < named.length) {
-      process.stderr.write(`"${target}" names more than one pull request into ${base}.\n`);
-      return 1;
+      throw new Error(`"${target}" names more than one pull request into ${base}.`);
     }
     if (values.base !== undefined && found.baseRefName !== values.base) {
       return stop(`${found.url} goes into ${found.baseRefName}, and not into ${values.base}, which --base names.`);
@@ -146,8 +144,7 @@ const main = (): number => {
     // Before it is read by its number: a URL can name a pull request of another repository,
     // and the same number here is another pull request.
     if (!new URL(found.url).pathname.toLowerCase().startsWith(`/${repository.name.toLowerCase()}/`)) {
-      process.stderr.write(`${found.url} is not a pull request of ${repository.name}, which is the repository of this directory.\n`);
-      return 1;
+      throw new Error(`${found.url} is not a pull request of ${repository.name}, which is the repository of this directory.`);
     }
     const pullRequest = ghJson<PullRequest>(['pr', 'view', String(found.number), '--json', FIELDS]);
 

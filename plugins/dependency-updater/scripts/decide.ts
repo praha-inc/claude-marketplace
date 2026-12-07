@@ -21,15 +21,13 @@ import path from 'node:path';
 
 import {
   actionFiles,
-  branchPrefix,
   dependencyKey,
-  displayTarget,
   errorMessage,
+  isolatedAction,
+  isolatedBranch,
   MAX_FIX_ATTEMPTS,
   nextActionId,
   readSession,
-  semanticPrefix,
-  slug,
   writeSession,
 } from './shared.ts';
 
@@ -42,15 +40,13 @@ const USAGE = [
   '       node decide.ts <session directory> hand-over',
 ].join('\n');
 
-class Refusal extends Error {}
-
 const rerun = (session: Session, pullRequest: SessionPullRequest): Action[] => {
   const runs = [...new Set(pullRequest.failingChecks.map((check) => check.run).filter((run) => run !== null))];
   if (runs.length === 0) {
-    throw new Refusal('None of the failed checks is a workflow run that can be run again.');
+    throw new Error('None of the failed checks is a workflow run that can be run again.');
   }
   if (pullRequest.rerunDone) {
-    throw new Refusal('The failed jobs of this commit were already run a second time. A failure that comes back is not a passing one.');
+    throw new Error('The failed jobs of this commit were already run a second time. A failure that comes back is not a passing one.');
   }
   return [{ id: nextActionId(session.actions), type: 'rerun', status: 'prepared', note: null, pullRequest: pullRequest.number, runs }];
 };
@@ -59,70 +55,52 @@ const rerun = (session: Session, pullRequest: SessionPullRequest): Action[] => {
  * One action for each dependency that is named, with every update of it in the group: the
  * same dependency is often declared in several files, and they move together.
  */
-const isolate = (session: Session, pullRequest: SessionPullRequest, names: string[]): Action[] => {
-  const { marker } = pullRequest;
+const isolate = (session: Session, { marker }: SessionPullRequest, names: string[]): Action[] => {
   if (marker.kind !== 'group') {
-    throw new Refusal('The pull request is already an isolated one. Decide "fix" or "hand-over" instead.');
+    throw new Error('The pull request is already an isolated one. Decide "fix" or "hand-over" instead.');
   }
   if (names.length === 0) {
-    throw new Refusal('Name the dependencies to isolate, as they appear in "updates".');
+    throw new Error('Name the dependencies to isolate, as they appear in "updates".');
   }
 
   const byDependency = new Map<string, Update[]>();
   for (const name of new Set(names)) {
     const updates = marker.updates.filter((update) => update.depName === name);
     if (updates.length === 0) {
-      throw new Refusal(`The pull request has no update of "${name}". Its dependencies: ${[...new Set(marker.updates.map((update) => update.depName))].join(', ')}.`);
+      throw new Error(`The pull request has no update of "${name}". Its dependencies: ${[...new Set(marker.updates.map((update) => update.depName))].join(', ')}.`);
     }
     for (const update of updates) {
       byDependency.set(dependencyKey(update), [...(byDependency.get(dependencyKey(update)) ?? []), update]);
     }
   }
 
-  const prefix = branchPrefix(marker.branch);
-  const titlePrefix = semanticPrefix(marker.title);
   // Two dependencies can share a name and a version, such as the `node` of a Dockerfile and
-  // the one a workflow sets up. Each needs a branch of its own, so those name their source too.
-  const branchOf = (update: Update, withSource: boolean): string => {
-    return `${prefix}${slug(update.depName)}-${withSource ? `${slug(update.datasource)}-` : ''}${slug(displayTarget(update))}`;
-  };
-  // Looked for among all dependencies of the group: the other one may be isolated by a later run.
-  const firstOfEach = new Map<string, Update>();
-  for (const update of marker.updates) {
-    if (!firstOfEach.has(dependencyKey(update))) {
-      firstOfEach.set(dependencyKey(update), update);
-    }
-  }
-  const plain = [...firstOfEach.values()].map((update) => branchOf(update, false));
+  // the one a workflow sets up. Each needs a branch of its own, so those name their source
+  // too. Looked for among all dependencies of the group: the other one may be isolated by a
+  // later run.
+  const firstOfEach = new Map(marker.updates.toReversed().map((update) => [dependencyKey(update), update]));
+  const plain = [...firstOfEach.values()].map((update) => isolatedBranch(marker.branch, update));
   const actions: Action[] = [];
   for (const updates of byDependency.values()) {
-    const first = updates[0] as Update;
-    const target = displayTarget(first);
-    const branch = branchOf(first, 1 < plain.filter((name) => name === branchOf(first, false)).length);
-    actions.push({
-      id: nextActionId([...session.actions, ...actions]),
-      type: 'open',
-      kind: 'isolated',
-      status: 'pending',
-      note: null,
-      branch: branch === marker.branch ? `${branch}-isolated` : branch,
-      title: `${titlePrefix}${titlePrefix === '' ? 'Update' : 'update'} dependency ${first.depName} to ${target}`,
-      labels: marker.labels,
-      automerge: false,
+    const [first] = updates as [Update, ...Update[]];
+    const shared = 1 < plain.filter((name) => name === isolatedBranch(marker.branch, first)).length;
+    const branch = isolatedBranch(marker.branch, first, shared);
+    actions.push(isolatedAction(
+      nextActionId([...session.actions, ...actions]),
+      marker,
+      branch === marker.branch ? `${branch}-isolated` : branch,
       updates,
-      pullRequest: null,
-      fixMessage: null,
-    });
+    ));
   }
   return actions;
 };
 
 const fix = (session: Session, pullRequest: SessionPullRequest): Action[] => {
   if (pullRequest.marker.kind !== 'isolated') {
-    throw new Refusal('The pull request is a group. A fix goes to an isolated pull request: decide "isolate" with the dependencies that broke the checks.');
+    throw new Error('The pull request is a group. A fix goes to an isolated pull request: decide "isolate" with the dependencies that broke the checks.');
   }
   if (MAX_FIX_ATTEMPTS <= pullRequest.fixAttempts) {
-    throw new Refusal(`${pullRequest.fixAttempts} fixes were already pushed to this pull request. Decide "hand-over" and say what was found.`);
+    throw new Error(`${pullRequest.fixAttempts} fixes were already pushed to this pull request. Decide "hand-over" and say what was found.`);
   }
   return [{
     id: nextActionId(session.actions),
@@ -136,52 +114,45 @@ const fix = (session: Session, pullRequest: SessionPullRequest): Action[] => {
   }];
 };
 
+const decide = (session: Session, pullRequest: SessionPullRequest, decision: string, names: string[]): Action[] => {
+  switch (decision) {
+    case 'rerun': {
+      return rerun(session, pullRequest);
+    }
+    case 'isolate': {
+      return isolate(session, pullRequest, names);
+    }
+    case 'fix': {
+      return fix(session, pullRequest);
+    }
+    case 'hand-over': {
+      return [{ id: nextActionId(session.actions), type: 'comment', status: 'prepared', note: null, pullRequest: pullRequest.number }];
+    }
+    default: {
+      throw new Error(USAGE);
+    }
+  }
+};
+
 const main = (): number => {
   const [target, decision, ...names] = process.argv.slice(2);
-  if (target === undefined || decision === undefined) {
-    process.stderr.write(`${USAGE}\n`);
-    return 1;
-  }
-
   try {
+    if (target === undefined || decision === undefined) {
+      throw new Error(USAGE);
+    }
     const directory = path.resolve(target);
     const session = readSession(directory);
     const { pullRequest } = session;
     if (session.kind !== 'fix' || pullRequest === null) {
-      process.stderr.write('The session was not started by fetch-state.ts, so there is no pull request to decide about.\n');
-      return 1;
+      throw new Error('The session was not started by fetch-state.ts, so there is no pull request to decide about.');
     }
     // Handing over stays possible after the work that was decided on was abandoned.
     const givenUp = session.actions.every((action) => action.status === 'failed');
     if (0 < session.actions.length && !(decision === 'hand-over' && givenUp)) {
-      process.stderr.write(`A decision was already made for this session: ${session.actions.map((action) => `${action.id} (${action.type}, ${action.status})`).join(', ')}.\n`);
-      return 1;
+      throw new Error(`A decision was already made for this session: ${session.actions.map((action) => `${action.id} (${action.type}, ${action.status})`).join(', ')}.`);
     }
 
-    let actions: Action[];
-    switch (decision) {
-      case 'rerun': {
-        actions = rerun(session, pullRequest);
-        break;
-      }
-      case 'isolate': {
-        actions = isolate(session, pullRequest, names);
-        break;
-      }
-      case 'fix': {
-        actions = fix(session, pullRequest);
-        break;
-      }
-      case 'hand-over': {
-        actions = [{ id: nextActionId(session.actions), type: 'comment', status: 'prepared', note: null, pullRequest: pullRequest.number }];
-        break;
-      }
-      default: {
-        process.stderr.write(`${USAGE}\n`);
-        return 1;
-      }
-    }
-
+    const actions = decide(session, pullRequest, decision, names);
     session.actions.push(...actions);
     writeSession(directory, session);
     process.stdout.write(`${JSON.stringify({
@@ -197,7 +168,7 @@ const main = (): number => {
     return 0;
   } catch (error) {
     process.stderr.write(`${errorMessage(error)}\n`);
-    return error instanceof Refusal ? 2 : 1;
+    return 1;
   }
 };
 

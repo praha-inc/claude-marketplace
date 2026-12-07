@@ -10,12 +10,12 @@
  *
  * Whether a session is unfinished is read from two places:
  * - The transcript, for the `sessionDirectory` that the last run of plan.ts or
- *   fetch-state.ts printed, and for a run of publish.ts after it. Only the output of those
- *   scripts is read, not the rest of the transcript, which holds logs and release notes
- *   that other people wrote.
- * - The session file in that directory. A session is finished when none of its actions is
- *   pending and, where the skill publishes it itself, publish.ts has run. A `fix` session
- *   is unfinished as long as no decision was recorded for it.
+ *   fetch-state.ts printed. Only the output of those scripts is read, not the rest of the
+ *   transcript, which holds logs and release notes that other people wrote.
+ * - That directory. A session is finished when none of its actions is pending and, where
+ *   the skill publishes it itself, publish.ts has run: it removes the directory, or leaves
+ *   a file in it when something failed. A `fix` session is unfinished as long as no
+ *   decision was recorded for it.
  *
  * The hook would rather miss a session that was cut short than push for work that is not
  * wanted, because what it pushes for ends up on GitHub:
@@ -25,26 +25,21 @@
  *
  * Any failure in here lets the stop through: a hook that cannot tell must not hold a session.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { isDirectory, isRecord, PUBLISHED_LINE_PREFIX, readSession, STOP_BLOCKS_FILE_NAME } from './shared.ts';
+import { isRecord, PUBLISHED_FILE_NAME, readSession, STOP_BLOCKS_FILE_NAME } from './shared.ts';
 
 import type { Session } from './shared.ts';
 
 const MAX_BLOCKS = 3;
 
-const START_SCRIPTS = ['plan.ts', 'fetch-state.ts'];
-const PUBLISH_SCRIPT = 'publish.ts';
-
 /**
- * A command that runs one of the scripts with node, as the skills do: `node` is the first
- * word of the command or of one of its parts. A command that only names the file, such as
- * `cat` or `grep`, prints text that is not the script's own, and is not read.
+ * A command that runs plan.ts or fetch-state.ts with node, as the skills do: `node` is the
+ * first word of the command or of one of its parts. A command that only names the file,
+ * such as `cat` or `grep`, prints text that is not the script's own, and is not read.
  */
-const runs = (command: string, script: string): boolean => {
-  return new RegExp(String.raw`(?:^|[;&|(\n])\s*node\s[^|;&\n]*[/\\]${script.replaceAll('.', String.raw`\.`)}`).test(command);
-};
+const STARTS_SESSION = /(?:^|[;&|(\n])\s*node\s[^|;&\n]*[/\\](?:plan|fetch-state)\.ts/;
 
 /**
  * The `sessionDirectory` property as the scripts print it, with its value as a JSON
@@ -103,56 +98,32 @@ const parseSessionDirectory = (output: string): string | null | undefined => {
   }
 };
 
-/** Whether publish.ts published, and did not only say what it would do. */
-const isPublished = (output: string): boolean => {
-  return output.split('\n').some((line) => line.startsWith(PUBLISHED_LINE_PREFIX) && !line.includes('(dry run)'));
-};
-
 /**
- * What the session did: the directory the last run of plan.ts or fetch-state.ts handed
- * out, and whether publish.ts published after that.
+ * The directory the last run of plan.ts or fetch-state.ts in this session handed out:
+ * `null` when it started no session, and `undefined` when there was no such run.
  */
-const readTranscript = (transcript: string): { directory: string | null | undefined; published: boolean } => {
-  // The calls of each script by the id of the tool use, which is what its result refers to.
-  const startCalls = new Set<string>();
-  const publishCalls = new Set<string>();
+const startedSession = (transcript: string): string | null | undefined => {
+  // The calls of the scripts by the id of the tool use, which is what a result refers to.
+  const calls = new Set<string>();
   let directory: string | null | undefined;
-  let published = false;
   for (const line of transcript.split('\n')) {
-    // Most lines are about none of the scripts, and parsing every line of a long transcript is slow.
-    if (![...START_SCRIPTS, PUBLISH_SCRIPT, 'sessionDirectory', PUBLISHED_LINE_PREFIX].some((text) => line.includes(text))) {
+    // Most lines are about neither script, and parsing every line of a long transcript is slow.
+    if (!['plan.ts', 'fetch-state.ts', 'sessionDirectory'].some((text) => line.includes(text))) {
       continue;
     }
     for (const block of blocksOf(line)) {
       // Whichever tool ran the command: the shell tool has another name on Windows.
-      if (block['type'] === 'tool_use' && typeof block['id'] === 'string') {
-        const command = isRecord(block['input']) ? block['input']['command'] : undefined;
-        if (typeof command !== 'string') {
-          continue;
-        }
-        if (START_SCRIPTS.some((script) => runs(command, script))) {
-          startCalls.add(block['id']);
-        }
-        if (runs(command, PUBLISH_SCRIPT)) {
-          publishCalls.add(block['id']);
-        }
-      } else if (block['type'] === 'tool_result' && typeof block['tool_use_id'] === 'string') {
-        const output = textOf(block['content']);
-        if (startCalls.has(block['tool_use_id'])) {
-          // A run that failed printed no directory, and the one before it still counts.
-          const handedOut = parseSessionDirectory(output);
-          if (handedOut !== undefined) {
-            directory = handedOut;
-            published = false;
-          }
-        }
-        if (publishCalls.has(block['tool_use_id']) && isPublished(output)) {
-          published = true;
-        }
+      const command = isRecord(block['input']) ? block['input']['command'] : undefined;
+      if (block['type'] === 'tool_use' && typeof block['id'] === 'string' && typeof command === 'string' && STARTS_SESSION.test(command)) {
+        calls.add(block['id']);
+      } else if (block['type'] === 'tool_result' && typeof block['tool_use_id'] === 'string' && calls.has(block['tool_use_id'])) {
+        // A run that failed printed no directory, and the one before it still counts.
+        const handedOut = parseSessionDirectory(textOf(block['content']));
+        directory = handedOut === undefined ? directory : handedOut;
       }
     }
   }
-  return { directory, published };
+  return directory;
 };
 
 /**
@@ -204,12 +175,13 @@ const main = (): void => {
   }
 
   const transcript = readFileSync(transcriptPath, 'utf8');
-  const { directory, published } = readTranscript(transcript);
-  if (typeof directory !== 'string' || !path.isAbsolute(directory) || !isDirectory(directory)) {
+  const directory = startedSession(transcript);
+  // A link is not followed: the count of the blocked stops is written into the directory.
+  if (typeof directory !== 'string' || !path.isAbsolute(directory) || lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() !== true) {
     return;
   }
   const session = readSession(directory);
-  const left = whatIsLeft(session, directory, published);
+  const left = whatIsLeft(session, directory, existsSync(path.join(directory, PUBLISHED_FILE_NAME)));
   if (left === undefined) {
     return;
   }

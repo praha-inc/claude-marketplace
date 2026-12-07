@@ -39,7 +39,6 @@ import {
   findAction,
   git,
   gitRaw,
-  namesToReview,
   readSession,
   removeWorktree,
   rewritesDeclaration,
@@ -63,8 +62,13 @@ const USAGE = [
   '       node work.ts abandon <session directory> <action> <reason>',
 ].join('\n');
 
-const isWorkable = (action: Action): action is OpenAction | FixAction => {
-  return action.type === 'open' || action.type === 'fix';
+/** The names of the dependencies of a group that its review has to look at, or none when it is done. */
+const namesToReview = (action: OpenAction | FixAction): string[] => {
+  if (action.type !== 'open' || action.review === undefined || action.review.done) {
+    return [];
+  }
+  const pending = new Set(action.review.pending);
+  return [...new Set(action.updates.filter((update) => pending.has(updateKey(update))).map((update) => update.depName))];
 };
 
 const print = (value: unknown): void => {
@@ -100,11 +104,10 @@ const stagedPatch = (worktree: string): string => {
   return gitRaw(['diff', '--cached', '--binary', 'HEAD'], worktree);
 };
 
-const begin = async (directory: string, session: Session, action: OpenAction | FixAction): Promise<number> => {
+const begin = async (directory: string, session: Session, action: OpenAction | FixAction): Promise<void> => {
   const { worktree, review: reviewDirectory, changes: changesDirectory } = actionFiles(directory, action.id);
   if (existsSync(worktree)) {
-    process.stderr.write(`The action ${action.id} was already begun in ${worktree}. Go on there, or abandon it first.\n`);
-    return 1;
+    throw new Error(`The action ${action.id} was already begun in ${worktree}. Go on there, or abandon it first.`);
   }
 
   const start = action.type === 'open' ? session.baseSha : action.head;
@@ -116,7 +119,7 @@ const begin = async (directory: string, session: Session, action: OpenAction | F
   // What whoever reviews the group is handed, so that its updates need not be retold: a file
   // for each unit of the review, with the updates to look at, what changed in them between
   // the two versions, and the other updates of the group in a few words.
-  const toReview = action.type === 'open' ? namesToReview(action) : [];
+  const toReview = namesToReview(action);
   const reviews: { file: string; dependencies: string[]; closely: boolean }[] = [];
   if (action.type === 'open' && 0 < toReview.length) {
     let changes: Changes[] | string;
@@ -155,25 +158,19 @@ const begin = async (directory: string, session: Session, action: OpenAction | F
     ...(action.type === 'open'
       ? { kind: action.kind, branch: action.branch, title: action.title, updates: action.updates }
       : { pullRequest: action.pullRequest, branch: action.branch }),
-    // The dependencies of a group to look at before anything is applied, and the units they are reviewed in, each with its file.
-    ...(0 < toReview.length ? { toReview, reviews } : {}),
+    // The units the new updates of a group are reviewed in before anything is applied, each with its file.
+    ...(0 < reviews.length ? { reviews } : {}),
   });
-  return 0;
 };
 
-const verify = async (directory: string, session: Session, action: OpenAction): Promise<number> => {
+/** Whether the updates of an action are applied. What is wrong is printed, for whoever applied them to correct. */
+const verify = async (directory: string, session: Session, action: OpenAction): Promise<boolean> => {
   const files = actionFiles(directory, action.id);
-  if (!existsSync(files.worktree)) {
-    process.stderr.write(`The action ${action.id} has no worktree. Run "begin" first.\n`);
-    return 1;
-  }
   if (existsSync(files.patch)) {
-    process.stderr.write(`The updates of ${action.id} were already verified. What is changed now becomes its fix.\n`);
-    return 1;
+    throw new Error(`The updates of ${action.id} were already verified. What is changed now becomes its fix.`);
   }
   if (action.review !== undefined && !action.review.done) {
-    process.stderr.write(`The updates of ${action.id} were not reviewed. Look at them as the skill says, then record the result with review.ts, with --hold for each dependency that is held back.\n`);
-    return 1;
+    throw new Error(`The updates of ${action.id} were not reviewed. Look at them as the skill says, then record the result with review.ts, with --hold for each dependency that is held back.`);
   }
 
   const changed = changedFiles(files.worktree);
@@ -204,7 +201,7 @@ const verify = async (directory: string, session: Session, action: OpenAction): 
   }
   if (0 < problems.length) {
     print({ verified: false, action: action.id, problems, changedFiles: changed });
-    return 1;
+    return false;
   }
 
   // Not a failure: Renovate may report an update again in another form once a file moved on,
@@ -234,7 +231,7 @@ const verify = async (directory: string, session: Session, action: OpenAction): 
           applied.stderr.trim(),
         ],
       });
-      return 1;
+      return false;
     }
   }
 
@@ -245,7 +242,7 @@ const verify = async (directory: string, session: Session, action: OpenAction): 
     ...(carries ? { carriedFix: true } : {}),
     ...(unexpected.length === 0 ? {} : { updatesRenovateDidNotReportBefore: unexpected }),
   });
-  return 0;
+  return true;
 };
 
 /**
@@ -263,71 +260,56 @@ const whyNotAutomerge = (session: Session, action: OpenAction | FixAction, fixed
   return fixed ? null : 'There is no fix: a pull request that fails its checks waits for a person.';
 };
 
-const end = (directory: string, session: Session, action: OpenAction | FixAction, fixMessage: string | undefined, automerge: boolean): number => {
+const end = (directory: string, session: Session, action: OpenAction | FixAction, fixMessage: string | undefined, automerge: boolean): void => {
   const files = actionFiles(directory, action.id);
-  if (!existsSync(files.worktree)) {
-    process.stderr.write(`The action ${action.id} has no worktree. Run "begin" first.\n`);
-    return 1;
-  }
   if (action.type === 'open' && !existsSync(files.patch)) {
-    process.stderr.write(`The updates of ${action.id} are not verified. Run "verify" first.\n`);
-    return 1;
+    throw new Error(`The updates of ${action.id} are not verified. Run "verify" first.`);
   }
 
   const changed = changedFiles(files.worktree);
-  if (action.type === 'open' && existsSync(files.carried) && changed.length === 0) {
-    process.stderr.write('The changes the pull request held besides its update are not in the worktree. Ending the action would drop them: abandon it instead.\n');
-    return 1;
+  const fixed = 0 < changed.length;
+  if (action.type === 'open' && existsSync(files.carried) && !fixed) {
+    throw new Error('The changes the pull request held besides its update are not in the worktree. Ending the action would drop them: abandon it instead.');
   }
-  if (action.type === 'open' && action.kind === 'group' && 0 < changed.length) {
-    process.stderr.write(
+  if (action.type === 'open' && action.kind === 'group' && fixed) {
+    throw new Error(
       `A group holds its updates and nothing else, but these files were changed after "verify": ${changed.join(', ')}. `
-      + 'Undo them. Changes that make an update pass belong to an isolated pull request.\n',
+      + 'Undo them. Changes that make an update pass belong to an isolated pull request.',
     );
-    return 1;
   }
-  if (action.type === 'fix' && changed.length === 0) {
-    process.stderr.write(`Nothing is changed in ${files.worktree}. Abandon the action when there is nothing to fix.\n`);
-    return 1;
+  if (action.type === 'fix' && !fixed) {
+    throw new Error(`Nothing is changed in ${files.worktree}. Abandon the action when there is nothing to fix.`);
   }
   // The description of a pull request that waits for a decision has to say what is to be
   // decided. One that is rebuilt already says it, and publish.ts keeps what it says.
   if (action.type === 'open' && action.held === true && action.pullRequest === null && (!existsSync(files.notes) || readFileSync(files.notes, 'utf8').trim() === '')) {
-    process.stderr.write(`The update of ${action.id} is held back, and ${files.notes} does not say why. Write there what a person has to decide, and where in the repository it shows.\n`);
-    return 1;
+    throw new Error(`The update of ${action.id} is held back, and ${files.notes} does not say why. Write there what a person has to decide, and where in the repository it shows.`);
   }
   // A pull request that is rebuilt keeps the subject its changes had.
   const message = (fixMessage ?? action.fixMessage ?? '').trim();
-  if (0 < changed.length && message === '') {
-    process.stderr.write('Changes were made that are not part of the update. Name them with --fix-message, as the subject of their commit.\n');
-    return 1;
+  if (fixed && message === '') {
+    throw new Error('Changes were made that are not part of the update. Name them with --fix-message, as the subject of their commit.');
+  }
+  const refusal = automerge ? whyNotAutomerge(session, action, fixed) : null;
+  if (refusal !== null) {
+    throw new Error(refusal);
   }
 
-  if (automerge) {
-    const reason = whyNotAutomerge(session, action, 0 < changed.length);
-    if (reason !== null) {
-      process.stderr.write(`${reason}\n`);
-      return 1;
-    }
-  }
   if (action.type === 'open' && action.kind === 'isolated') {
     action.automerge = automerge;
   }
-
-  action.fixMessage = null;
-  if (0 < changed.length) {
+  action.fixMessage = fixed ? message : null;
+  if (fixed) {
     writeFileSync(files.fixPatch, stagedPatch(files.worktree));
-    action.fixMessage = message;
   }
   action.status = 'prepared';
   writeSession(directory, session);
   removeWorktree(files.worktree);
 
   print({ prepared: action.id, fixedFiles: changed, pendingActions: pending(session) });
-  return 0;
 };
 
-const abandon = (directory: string, session: Session, action: Action, reason: string): number => {
+const abandon = (directory: string, session: Session, action: Action, reason: string): void => {
   const files = actionFiles(directory, action.id);
   removeWorktree(files.worktree);
   rmSync(files.patch, { force: true });
@@ -338,60 +320,50 @@ const abandon = (directory: string, session: Session, action: Action, reason: st
   writeSession(directory, session);
 
   print({ abandoned: action.id, pendingActions: pending(session) });
-  return 0;
 };
 
 const main = async (): Promise<number> => {
-  const { values, positionals } = parseArgs({
-    options: { 'fix-message': { type: 'string' }, 'automerge': { type: 'boolean', default: false } },
-    allowPositionals: true,
-  });
-  const [command, target, id, ...rest] = positionals;
-  if (command === undefined || target === undefined || id === undefined) {
-    process.stderr.write(`${USAGE}\n`);
-    return 1;
-  }
-
   try {
+    const { values, positionals } = parseArgs({
+      options: { 'fix-message': { type: 'string' }, 'automerge': { type: 'boolean', default: false } },
+      allowPositionals: true,
+    });
+    const [command = '', target, id, ...rest] = positionals;
+    if (!['begin', 'verify', 'end', 'abandon'].includes(command) || target === undefined || id === undefined) {
+      throw new Error(USAGE);
+    }
     const directory = path.resolve(target);
     const session = readSession(directory);
     const action = findAction(session, id);
 
     if (command === 'abandon') {
       if (rest.length === 0) {
-        process.stderr.write('Say why the action is abandoned.\n');
-        return 1;
+        throw new Error('Say why the action is abandoned.');
       }
-      return abandon(directory, session, action, rest.join(' '));
+      abandon(directory, session, action, rest.join(' '));
+      return 0;
     }
-    if (!isWorkable(action)) {
-      process.stderr.write(`The action ${id} is of type "${action.type}", which needs no work.\n`);
-      return 1;
+    if (action.type !== 'open' && action.type !== 'fix') {
+      throw new Error(`The action ${id} is of type "${action.type}", which needs no work.`);
     }
     if (action.status !== 'pending') {
-      process.stderr.write(`The action ${id} is already ${action.status}.\n`);
-      return 1;
+      throw new Error(`The action ${id} is already ${action.status}.`);
     }
-
-    switch (command) {
-      case 'begin': {
-        return await begin(directory, session, action);
-      }
-      case 'verify': {
-        if (action.type !== 'open') {
-          process.stderr.write(`The action ${id} adds a fix to an existing pull request, so it has no updates to verify.\n`);
-          return 1;
-        }
-        return await verify(directory, session, action);
-      }
-      case 'end': {
-        return end(directory, session, action, values['fix-message'], values.automerge);
-      }
-      default: {
-        process.stderr.write(`${USAGE}\n`);
-        return 1;
-      }
+    if (command === 'begin') {
+      await begin(directory, session, action);
+      return 0;
     }
+    if (!existsSync(actionFiles(directory, id).worktree)) {
+      throw new Error(`The action ${id} has no worktree. Run "begin" first.`);
+    }
+    if (command === 'end') {
+      end(directory, session, action, values['fix-message'], values.automerge);
+      return 0;
+    }
+    if (action.type !== 'open') {
+      throw new Error(`The action ${id} adds a fix to an existing pull request, so it has no updates to verify.`);
+    }
+    return (await verify(directory, session, action)) ? 0 : 1;
   } catch (error) {
     process.stderr.write(`${errorMessage(error)}\n`);
     return 1;

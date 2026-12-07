@@ -71,25 +71,56 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
   const openIsolated = own.filter((pullRequest) => pullRequest.state === 'OPEN' && pullRequest.marker?.kind === 'isolated');
   const declined = own.filter((pullRequest) => pullRequest.state === 'CLOSED' && pullRequest.marker?.kind === 'isolated');
 
-  const isolatedTypes = new Map<string, number>();
-  for (const pullRequest of openIsolated) {
-    for (const update of pullRequest.marker?.updates ?? []) {
-      isolatedTypes.set(`${dependencyKey(update)}|${update.updateType}`, pullRequest.number);
-    }
-  }
-  const declinedTargets = new Map<string, number>();
-  for (const pullRequest of declined) {
-    for (const update of pullRequest.marker?.updates ?? []) {
-      declinedTargets.set(targetKey(update), pullRequest.number);
-    }
-  }
+  const numbersBy = (from: KnownPullRequest[], key: (update: Update) => string): Map<string, number> => {
+    return new Map(from.flatMap((pullRequest) => (pullRequest.marker?.updates ?? []).map((update) => [key(update), pullRequest.number])));
+  };
+  const typeKey = (update: Update): string => `${dependencyKey(update)}|${update.updateType}`;
+  const isolatedTypes = numbersBy(openIsolated, typeKey);
+  const declinedTargets = numbersBy(declined, targetKey);
 
   const nextId = (): string => nextActionId(result.actions);
-  const detectedNames = new Set(branches.map((branch) => branch.branchName));
+  const leave = (pullRequest: KnownPullRequest, reason: string): void => {
+    result.left.push({ branch: pullRequest.headRefName, pullRequest: pullRequest.number, reason });
+  };
+  const close = (pullRequest: KnownPullRequest, reason: string): void => {
+    result.actions.push({ id: nextId(), type: 'close', status: 'prepared', note: null, pullRequest: pullRequest.number, branch: pullRequest.headRefName, reason });
+  };
+  const rebase = (pullRequest: KnownPullRequest): void => {
+    result.actions.push({
+      id: nextId(),
+      type: 'rebase',
+      status: 'prepared',
+      note: 'The base branch requires branches to be up to date before merging.',
+      pullRequest: pullRequest.number,
+      branch: pullRequest.headRefName,
+      head: pullRequest.headRefOid,
+    });
+  };
+  /** Builds a group. `reviewed` are the updates its pull request held when it was last reviewed, which need no second look. */
+  const openGroup = (branch: DetectedBranch, updates: Update[], pullRequest: number | null, note: string | null, reviewed: Update[]): void => {
+    const known = new Set(reviewed.map((update) => updateKey(update)));
+    const pending = updates.map((update) => updateKey(update)).filter((key) => !known.has(key));
+    result.actions.push({
+      id: nextId(),
+      type: 'open',
+      kind: 'group',
+      status: 'pending',
+      note,
+      branch: branch.branchName,
+      title: branch.title,
+      labels: branch.labels,
+      automerge: branch.automerge,
+      updates,
+      pullRequest,
+      fixMessage: null,
+      // With nothing new in it, there is nothing to look at.
+      review: { done: pending.length === 0, pending },
+    });
+  };
 
   for (const branch of branches) {
     const updates = branch.updates.filter((update) => {
-      const isolatedIn = isolatedTypes.get(`${dependencyKey(update)}|${update.updateType}`);
+      const isolatedIn = isolatedTypes.get(typeKey(update));
       const declinedIn = declinedTargets.get(targetKey(update));
       if (isolatedIn !== undefined) {
         result.excluded.push({ depName: update.depName, newValue: update.newValue, reason: `isolated in #${isolatedIn}` });
@@ -105,170 +136,75 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
 
     if (branch.branchName === baseRef) {
       result.left.push({ branch: branch.branchName, pullRequest: null, reason: 'Renovate names the base branch itself as the branch of this group.' });
-      continue;
-    }
-    if (existing === undefined && foreign !== undefined) {
-      result.left.push({
-        branch: branch.branchName,
-        pullRequest: foreign.number,
-        reason: 'The branch belongs to a pull request this plugin did not create as a group.',
-      });
-      continue;
-    }
-
-    if (existing === undefined) {
-      if (updates.length === 0) {
-        continue;
+    } else if (existing === undefined && foreign !== undefined) {
+      leave(foreign, 'The branch belongs to a pull request this plugin did not create as a group.');
+    } else if (existing === undefined) {
+      if (0 < updates.length) {
+        const taken = remoteBranches.has(branch.branchName);
+        openGroup(branch, updates, null, taken ? 'A branch of this name exists without an open pull request. publish.ts replaces it only when this plugin pushed it.' : null, []);
       }
-      result.actions.push({
-        id: nextId(),
-        type: 'open',
-        kind: 'group',
-        status: 'pending',
-        note: remoteBranches.has(branch.branchName)
-          ? 'A branch of this name exists without an open pull request. publish.ts replaces it only when this plugin pushed it.'
-          : null,
-        branch: branch.branchName,
-        title: branch.title,
-        labels: branch.labels,
-        automerge: branch.automerge,
-        updates,
-        pullRequest: null,
-        fixMessage: null,
-        review: { done: false, pending: updates.map((update) => updateKey(update)) },
-      });
-      continue;
-    }
-
-    const marker = existing.marker as Marker;
-    if (existing.headRefOid !== marker.head) {
-      result.left.push({
-        branch: branch.branchName,
-        pullRequest: existing.number,
-        reason: 'Someone else pushed to the branch, so it is no longer rebuilt.',
-      });
-      continue;
-    }
-    if (updates.length === 0) {
-      result.actions.push({
-        id: nextId(),
-        type: 'close',
-        status: 'prepared',
-        note: null,
-        pullRequest: existing.number,
-        branch: branch.branchName,
-        reason: 'Every update of this group is now isolated in a pull request of its own.',
-      });
-      continue;
-    }
-    const reviewed = marker.reviewed === true;
-    if (!sameUpdates(marker, updates) || existing.mergeable === 'CONFLICTING' || !reviewed) {
-      let note = 'The updates of the group were not reviewed yet.';
-      if (!sameUpdates(marker, updates)) {
-        note = 'The updates of the group have changed.';
+    } else {
+      const marker = existing.marker as Marker;
+      const reviewed = marker.reviewed === true;
+      if (existing.headRefOid !== marker.head) {
+        leave(existing, 'Someone else pushed to the branch, so it is no longer rebuilt.');
+      } else if (updates.length === 0) {
+        close(existing, 'Every update of this group is now isolated in a pull request of its own.');
+      } else if (!sameUpdates(marker, updates)) {
+        openGroup(branch, updates, existing.number, 'The updates of the group have changed.', reviewed ? marker.updates : []);
       } else if (existing.mergeable === 'CONFLICTING') {
-        note = 'The branch conflicts with the base branch.';
+        openGroup(branch, updates, existing.number, 'The branch conflicts with the base branch.', reviewed ? marker.updates : []);
+      } else if (!reviewed) {
+        openGroup(branch, updates, existing.number, 'The updates of the group were not reviewed yet.', []);
+      } else if (existing.mergeStateStatus === 'BEHIND' && marker.automerge) {
+        rebase(existing);
       }
-      const known = new Set(reviewed ? marker.updates.map((update) => updateKey(update)) : []);
-      const pending = updates.map((update) => updateKey(update)).filter((key) => !known.has(key));
-      result.actions.push({
-        id: nextId(),
-        type: 'open',
-        kind: 'group',
-        status: 'pending',
-        note,
-        branch: branch.branchName,
-        title: branch.title,
-        labels: branch.labels,
-        automerge: branch.automerge,
-        updates,
-        pullRequest: existing.number,
-        fixMessage: null,
-        // With nothing new in it, there is nothing to look at.
-        review: { done: pending.length === 0, pending },
-      });
-      continue;
-    }
-    if (existing.mergeStateStatus === 'BEHIND' && marker.automerge) {
-      result.actions.push({
-        id: nextId(),
-        type: 'rebase',
-        status: 'prepared',
-        note: 'The base branch requires branches to be up to date before merging.',
-        pullRequest: existing.number,
-        branch: branch.branchName,
-        head: existing.headRefOid,
-      });
     }
   }
 
   // A group whose updates are all merged or gone is no longer among Renovate's branches.
+  const detectedNames = new Set(branches.map((branch) => branch.branchName));
   for (const pullRequest of own) {
     const marker = pullRequest.marker as Marker;
     if (pullRequest.state !== 'OPEN' || marker.kind !== 'group' || detectedNames.has(pullRequest.headRefName)) {
       continue;
     }
-    if (pullRequest.headRefOid !== marker.head) {
-      result.left.push({
-        branch: pullRequest.headRefName,
-        pullRequest: pullRequest.number,
-        reason: 'Renovate no longer has updates for this group, but someone else pushed to the branch, so it is not closed.',
-      });
-      continue;
+    if (pullRequest.headRefOid === marker.head) {
+      close(pullRequest, 'Renovate no longer has updates for this group.');
+    } else {
+      leave(pullRequest, 'Renovate no longer has updates for this group, but someone else pushed to the branch, so it is not closed.');
     }
-    result.actions.push({
-      id: nextId(),
-      type: 'close',
-      status: 'prepared',
-      note: null,
-      pullRequest: pullRequest.number,
-      branch: pullRequest.headRefName,
-      reason: 'Renovate no longer has updates for this group.',
-    });
   }
 
   // An isolated pull request keeps its version. It is only rebuilt to merge again: left to
   // itself, it conflicts as soon as another update that changes the lock file is merged.
   for (const pullRequest of openIsolated) {
     const marker = pullRequest.marker as Marker;
+    const untouched = pullRequest.headRefOid === marker.head;
     if (pullRequest.mergeable !== 'CONFLICTING') {
       // One that merges on its own waits for nobody, so nobody would bring it up to date.
-      if (pullRequest.mergeStateStatus === 'BEHIND' && marker.automerge && pullRequest.headRefOid === marker.head) {
-        result.actions.push({
-          id: nextId(),
-          type: 'rebase',
-          status: 'prepared',
-          note: 'The base branch requires branches to be up to date before merging.',
-          pullRequest: pullRequest.number,
-          branch: pullRequest.headRefName,
-          head: pullRequest.headRefOid,
-        });
+      if (pullRequest.mergeStateStatus === 'BEHIND' && marker.automerge && untouched) {
+        rebase(pullRequest);
       }
-      continue;
-    }
-    if (pullRequest.headRefOid !== marker.head) {
-      result.left.push({
+    } else if (untouched) {
+      result.actions.push({
+        id: nextId(),
+        type: 'open',
+        kind: 'isolated',
+        status: 'pending',
+        note: 'The branch conflicts with the base branch. What it holds besides its update is put back unchanged.',
         branch: pullRequest.headRefName,
+        title: marker.title,
+        labels: marker.labels,
+        automerge: false,
+        updates: marker.updates,
         pullRequest: pullRequest.number,
-        reason: 'The branch conflicts with the base branch, but someone else pushed to it, so the conflict is theirs to resolve.',
+        fixMessage: null,
+        ...(marker.held === true ? { held: true } : {}),
       });
-      continue;
+    } else {
+      leave(pullRequest, 'The branch conflicts with the base branch, but someone else pushed to it, so the conflict is theirs to resolve.');
     }
-    result.actions.push({
-      id: nextId(),
-      type: 'open',
-      kind: 'isolated',
-      status: 'pending',
-      note: 'The branch conflicts with the base branch. What it holds besides its update is put back unchanged.',
-      branch: pullRequest.headRefName,
-      title: marker.title,
-      labels: marker.labels,
-      automerge: false,
-      updates: marker.updates,
-      pullRequest: pullRequest.number,
-      fixMessage: null,
-      ...(marker.held === true ? { held: true } : {}),
-    });
   }
 
   return result;

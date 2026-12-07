@@ -384,11 +384,11 @@ The checks of a pull request say whether what they cover still works. They do no
 
 An update of type `major`, one within a version `0.x`, and one of what the code runs on or is built with, such as a runtime, a base image or a compiler, is looked at closely: the notes of each major version it passes are read in full, and your code is searched for what they say has changed. For a patch or a minor update of a library, the notes are searched for the words a break is announced with.
 
-The look is that of the `reviewer` agent, which is given the worktree, the updates and the release notes, and has tools to read and to search and none to change or run anything. It keeps what it reads out of the session that applies the updates. A group is not looked at by one agent: a script splits its updates into units, and each unit gets an agent of its own, all at the same time.
+The look is that of the `reviewer` agent, which is given the worktree, the updates and the release notes, and has tools to read and to search and none to change or run anything. It keeps what it reads out of the session that applies the updates. A script splits the updates of a group into units, and each unit gets an agent of its own, all at the same time:
 
-- A dependency whose update can break the code that uses it, which is a major update, or a minor one before version 1, gets a unit of its own, with the packages that are released from the same repository. Its agent reads those release notes and nothing else.
-- The rest is put together by package manager and by the part of the repository it is declared in, such as `apps/web` and `apps/api`, up to twenty dependencies in a unit. A part with fewer than five joins another.
-- Claude gives several units to one agent where their dependencies have to be judged as one, going by their names: a runtime and its types, or packages that have to match. Every agent is also given the other updates of the group in a few words, and names what has to be held together with what it holds.
+- A dependency whose update can break the code that uses it, which is a major update, or a minor one before version 1, gets a unit of its own, with the packages that are released from the same repository.
+- The rest is put together in the order of package manager and file, up to twenty dependencies in a unit.
+- Claude gives several units to one agent where their dependencies have to be judged as one, going by their names: a runtime and its types, or packages that have to match.
 
 Allow the `Agent` tool in the workflow for it, as above. Where it cannot be started, Claude does the review itself, by the reasons that your repository alone decides, and without the release notes.
 

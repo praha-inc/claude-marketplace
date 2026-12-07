@@ -10,13 +10,16 @@
  * are needed are raised to info level with `logLevelRemap` (renovate-global.json), and the
  * log is read line by line as it is written.
  *
+ * Renovate is also told to leave alone the files Claude Code does not let Claude edit: an
+ * update nobody can apply is better not found.
+ *
  * Those messages are not an interface Renovate promises to keep, and the latest version of
  * Renovate is run unless one is named. So a run whose report lists updates while the log
  * names no branch is treated as a failure rather than as "nothing to update", and a session
  * keeps to the version it began with.
  */
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -74,6 +77,55 @@ export const renovateVersion = (): string => {
 };
 
 const GLOBAL_CONFIG = path.join(import.meta.dirname, 'renovate-global.json');
+
+/**
+ * The paths Claude Code does not let Claude write to where nobody is there to approve it,
+ * which no allowed tool changes: its "protected paths", as its documentation lists them
+ * (https://code.claude.com/docs/en/permission-modes#protected-paths). A directory protects
+ * what is in it, and a file is protected by its name, in whatever directory it is.
+ *
+ * An update in such a file cannot be applied by this plugin, and one that cannot be applied
+ * takes its whole group with it. So Renovate is told not to look these files up at all.
+ */
+const PROTECTED_DIRECTORIES = ['.git', '.config/git', '.vscode', '.idea', '.husky', '.cargo', '.devcontainer', '.yarn', '.mvn', '.claude'];
+const PROTECTED_FILES = [
+  '.gitconfig', '.gitmodules',
+  '.bashrc', '.bash_profile', '.bash_login', '.bash_aliases', '.bash_logout', '.zshrc', '.zprofile', '.zshenv', '.zlogin', '.zlogout', '.profile', '.envrc',
+  '.npmrc', '.yarnrc', '.yarnrc.yml', '.pnp.cjs', '.pnp.loader.mjs', '.pnpmfile.cjs', 'bunfig.toml', '.bunfig.toml',
+  '.bazelrc', '.bazelversion', '.bazeliskrc',
+  '.pre-commit-config.yaml', 'lefthook.yml', 'lefthook.yaml', '.lefthook.yml', '.lefthook.yaml',
+  'gradle-wrapper.properties', 'maven-wrapper.properties',
+  '.devcontainer.json',
+  '.ripgreprc', 'pyrightconfig.json',
+  '.mcp.json', '.claude.json',
+];
+
+const PROTECTED_REASON = 'Claude Code does not let Claude edit this file, so this plugin leaves its updates to Renovate itself or to a person.';
+
+/** Whether a file of the repository is one Claude Code does not let Claude edit. */
+const isProtectedFile = (file: string): boolean => {
+  const segments = file.split('/');
+  const directory = `/${segments.slice(0, -1).join('/')}/`;
+  return PROTECTED_FILES.includes(segments.at(-1) ?? '') || PROTECTED_DIRECTORIES.some((name) => directory.includes(`/${name}/`));
+};
+
+/**
+ * Writes the settings Renovate is run with: the ones of renovate-global.json, and a rule
+ * that keeps the protected files out. The rule is forced, so that it holds whatever the
+ * configuration of the repository says about those files.
+ */
+const writeGlobalConfig = (file: string): void => {
+  const settings: unknown = JSON.parse(readFileSync(GLOBAL_CONFIG, 'utf8'));
+  if (!isRecord(settings)) {
+    throw new Error(`${GLOBAL_CONFIG} does not hold the settings of Renovate.`);
+  }
+  const rule = {
+    description: 'Files Claude Code does not let Claude edit.',
+    matchFileNames: [...PROTECTED_DIRECTORIES.map((name) => `**/${name}/**`), ...PROTECTED_FILES.map((name) => `**/${name}`)],
+    force: { enabled: false },
+  };
+  writeFileSync(file, `${JSON.stringify({ ...settings, packageRules: [rule] }, null, 2)}\n`);
+};
 
 const BRANCH_MESSAGE = 'generateBranchConfig';
 const TITLE_MESSAGE_PREFIX = 'prTitle: ';
@@ -223,7 +275,7 @@ const renovateEnvironment = (version: string): NodeJS.ProcessEnv => {
  * Runs Renovate in the directory and collects what it logged. The output is read as it
  * comes and only the parts that are needed are kept.
  */
-const runRenovate = async (directory: string, reportFile: string, version: string): Promise<Log> => {
+const runRenovate = async (directory: string, reportFile: string, configFile: string, version: string): Promise<Log> => {
   const args = [
     '--yes',
     `renovate@${version}`,
@@ -243,7 +295,7 @@ const runRenovate = async (directory: string, reportFile: string, version: strin
       ...renovateEnvironment(version),
       LOG_LEVEL: 'info',
       LOG_FORMAT: 'json',
-      RENOVATE_CONFIG_FILE: GLOBAL_CONFIG,
+      RENOVATE_CONFIG_FILE: configFile,
       ...(token === undefined ? {} : { GITHUB_COM_TOKEN: token }),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -322,10 +374,12 @@ const readReport = (reportFile: string): Report => {
       for (const dependency of packageFile['deps'] as ReportDependency[]) {
         report.updates += Array.isArray(dependency.updates) ? dependency.updates.length : 0;
         if (typeof dependency.skipReason === 'string' && typeof dependency.depName === 'string') {
+          const file = stringOrNull(packageFile['packageFile']) ?? '';
           report.skipped.push({
-            packageFile: stringOrNull(packageFile['packageFile']) ?? '',
+            packageFile: file,
             depName: dependency.depName,
-            reason: dependency.skipReason,
+            // Renovate only says that a rule disabled it, which reads as if the repository had.
+            reason: isProtectedFile(file) ? PROTECTED_REASON : dependency.skipReason,
           });
         }
       }
@@ -451,7 +505,9 @@ export const detect = async (directory: string, version: string = renovateVersio
   const temporary = mkdtempSync(path.join(tmpdir(), 'dependency-updater-renovate-'));
   try {
     const reportFile = path.join(temporary, 'report.json');
-    const log = await runRenovate(directory, reportFile, version);
+    const configFile = path.join(temporary, 'renovate-global.json');
+    writeGlobalConfig(configFile);
+    const log = await runRenovate(directory, reportFile, configFile, version);
     return toDetection(log, readReport(reportFile), version);
   } finally {
     rmSync(temporary, { recursive: true, force: true });

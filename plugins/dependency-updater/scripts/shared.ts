@@ -720,8 +720,10 @@ const checkOutSubmodules = (checkout: string, worktree: string): string[] => {
   for (const submodule of declaredSubmodules(worktree)) {
     const source = path.join(checkout, submodule.path);
     // Only what the commit itself holds as a submodule: the file that declares them can name any path.
-    const entry = run('git', ['ls-files', '--stage', '--', `:(literal)${submodule.path}`], { cwd: worktree });
-    if (!entry.stdout.startsWith('160000 ') || !existsSync(path.join(source, '.git'))) {
+    // The path itself, and not a directory with a submodule somewhere inside it.
+    const entry = run('git', ['ls-files', '--stage', '-z', '--', `:(literal)${submodule.path}`], { cwd: worktree });
+    const held = entry.stdout.startsWith('160000 ') && entry.stdout.endsWith(`\t${submodule.path}\0`) && entry.stdout.indexOf('\0') === entry.stdout.length - 1;
+    if (!held || !existsSync(path.join(source, '.git'))) {
       continue;
     }
     // Set for this command only, after whatever the environment already sets this way: the

@@ -140,7 +140,7 @@ const describe = (action: Action): Record<string, unknown> => {
       note: action.note,
       updates: action.updates,
       // The dependencies of a group to look at before anything is applied.
-      ...(action.review === undefined ? {} : { toReview: namesToReview(action) }),
+      ...(namesToReview(action).length === 0 ? {} : { toReview: namesToReview(action) }),
     };
   }
   return { ...action };

@@ -30,7 +30,7 @@ The script runs Renovate on the base branch as it is on the remote, reads the pu
 
 - `sessionDirectory`: the directory of this session, which every later command takes. It is `null` when there is nothing to do and nothing to hand on.
 - `publish`: `skill` when you publish the result in step 3, `caller` when something else does. It is `caller` exactly when `--output` was given.
-- `actions`: what has to be done. An action of type `open` creates a pull request, or rebuilds the branch of the one in `pullRequest`, and is the only type you prepare. It has an `id`, the `branch`, the `title`, its `updates` and a `kind`. Most are of kind `group`, and such a one has `toReview`: the names of the dependencies to look at before anything is applied, as step 2 says. One of kind `isolated` rebuilds a pull request that holds a single dependency and conflicts with the base branch: you prepare it the same way, and step 2 says what differs. The other types (`close`, `rebase`) need nothing from you.
+- `actions`: what has to be done. An action of type `open` creates a pull request, or rebuilds the branch of the one in `pullRequest`, and is the only type you prepare. It has an `id`, the `branch`, the `title`, its `updates` and a `kind`. Most are of kind `group`, and such a one has `toReview` when it holds something new: the names of the dependencies to look at before anything is applied, as step 2 says. One of kind `isolated` rebuilds a pull request that holds a single dependency and conflicts with the base branch: you prepare it the same way, and step 2 says what differs. The other types (`close`, `rebase`) need nothing from you.
 - `left`: groups that need something and are left alone, with the reason, such as a branch someone else pushed to.
 - `excluded`: updates kept out of their group because they are in an isolated pull request, or because the one for that version was closed without merging.
 - `ignored`, `skipped` and `problems`: what Renovate would do that this plugin does not, the dependencies Renovate did not look up, and the warnings it logged. `problems` also names each open pull request that carries the marker of this plugin and was opened by another account than the one that publishes: it is not taken for one of this plugin, and its branch is left alone.
@@ -55,7 +55,7 @@ It creates a git worktree at the base branch and prints its path as `worktree`, 
 
 ### Review the updates
 
-Only for an action of kind `group`. `begin` printed `toReview`: the names of the dependencies to look at, which are the ones the pull request of the group did not hold when it was last reviewed. Look at each of them before you apply anything.
+Only for an action of kind `group` for which `begin` printed `toReview`: the names of the dependencies to look at, which are the ones the pull request of the group did not hold when it was last reviewed. Look at each of them before you apply anything. Without `toReview`, the group holds nothing new: skip this step.
 
 Whether an update works is decided by the checks of the pull request, and the `fix` skill deals with one that fails them. The review is for what the checks do not show: an update that passes and still must not be merged as it is. Hold an update back when one of these is true:
 

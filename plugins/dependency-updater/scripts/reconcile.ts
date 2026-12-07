@@ -170,6 +170,7 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
         note = 'The branch conflicts with the base branch.';
       }
       const known = new Set(reviewed ? marker.updates.map((update) => updateKey(update)) : []);
+      const pending = updates.map((update) => updateKey(update)).filter((key) => !known.has(key));
       result.actions.push({
         id: nextId(),
         type: 'open',
@@ -183,7 +184,8 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
         updates,
         pullRequest: existing.number,
         fixMessage: null,
-        review: { done: false, pending: updates.map((update) => updateKey(update)).filter((key) => !known.has(key)) },
+        // With nothing new in it, there is nothing to look at.
+        review: { done: pending.length === 0, pending },
       });
       continue;
     }

@@ -78,7 +78,7 @@ const main = async (): Promise<number> => {
       throw new Error(`The action ${id} has no updates that wait for a review.`);
     }
 
-    const units = (values.unit ?? []).map((value) => value.split(',').map((name) => name.trim()).filter((name) => name !== ''));
+    const units = (values.unit ?? []).map((value) => [...new Set(value.split(',').map((name) => name.trim()).filter((name) => name !== ''))]);
     const problems = problemsOf(units, names);
     if (0 < problems.length) {
       throw new Error([...problems, `The dependencies to review: ${names.join(', ')}.`].join('\n'));

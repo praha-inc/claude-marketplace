@@ -8,7 +8,8 @@
  * Where the base branch requires no check, all of them count.
  *
  * One pull request is fixed although its checks pass: an update the review of its group
- * held back because the code has to change with it, as long as no fix was pushed to it.
+ * held back because the code has to change with it, as long as no fix was pushed to it
+ * and it was not handed over to a person.
  * What the review found is what no check runs, or the checks would have failed.
  *
  * Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>] [--base <branch>]

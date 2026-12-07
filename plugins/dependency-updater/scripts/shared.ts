@@ -584,6 +584,40 @@ const sleep = (milliseconds: number): void => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 };
 
+/** Whether a lock is older than the change it stands for takes: a command that was stopped left it behind. */
+const isLeftBehind = (lock: string): boolean => {
+  const modified = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
+  return modified !== undefined && LOCK_STALE < Date.now() - modified;
+};
+
+/**
+ * Removes a lock that was left behind. Only one command at a time does so, and it looks at
+ * the lock again first: of two that wait, the second would otherwise remove the lock the
+ * first has taken in the meantime.
+ */
+const removeLeftBehind = (lock: string): void => {
+  const guard = `${lock}.takeover`;
+  try {
+    mkdirSync(guard);
+  } catch (error) {
+    if (!isRecord(error) || error['code'] !== 'EEXIST') {
+      throw error;
+    }
+    // Another command is at it. A guard that was itself left behind is removed for the next try.
+    if (isLeftBehind(guard)) {
+      rmSync(guard, { recursive: true, force: true });
+    }
+    return;
+  }
+  try {
+    if (isLeftBehind(lock)) {
+      rmSync(lock, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(guard, { recursive: true, force: true });
+  }
+};
+
 /**
  * Changes the session file while no other command does. The actions of a session are
  * prepared by several agents at the same time, each of which ends with a command that
@@ -601,10 +635,8 @@ export const updateSession = <T>(directory: string, change: (session: Session) =
         throw error;
       }
     }
-    // The change itself takes a moment. A lock that is older was left behind by a command that was stopped.
-    const age = Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
-    if (LOCK_STALE < age) {
-      rmSync(lock, { recursive: true, force: true });
+    if (isLeftBehind(lock)) {
+      removeLeftBehind(lock);
     } else if (deadline < Date.now()) {
       throw new Error(`Another command has been changing ${sessionFile(directory)} for too long. Run this one again.`);
     } else {

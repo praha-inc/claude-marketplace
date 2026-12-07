@@ -134,7 +134,6 @@ const main = (): number => {
       // held back, so it is closed, as the next run would close it.
       const emptied = group.updates.length === 0;
       if (emptied) {
-        removeWorktree(actionFiles(directory, group.id).worktree);
         if (group.pullRequest === null) {
           group.status = 'failed';
           group.note = 'Every update of this group is held back, each in a pull request of its own.';
@@ -171,6 +170,10 @@ const main = (): number => {
         pendingActions: session.actions.filter((action) => action.status === 'pending').map((action) => action.id),
       };
     });
+    // After the session is written: removing a worktree takes longer than a change to the session may.
+    if ('group' in result) {
+      removeWorktree(actionFiles(directory, result.reviewed).worktree);
+    }
 
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;

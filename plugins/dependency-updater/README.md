@@ -448,6 +448,29 @@ Claude has to be allowed to edit those files. An organization can keep Claude Co
 
 It follows that a dependency whose update only passes with another change to a workflow, such as a new input of an action, is isolated without a fix, and waits for you.
 
+### Files Claude Code does not edit
+
+Claude Code has [protected paths](https://code.claude.com/docs/en/permission-modes#protected-paths): files that hold the state of the repository or its own configuration, which Claude may only write to when someone approves it. In a workflow nobody does, and no allowed tool changes that. Some of them are files Renovate updates, by itself or through a custom manager of your configuration:
+
+- `.mcp.json`, and what is under `.claude/`
+- `.devcontainer.json`, and what is under `.devcontainer/`
+- `.pre-commit-config.yaml`
+- `.bazelversion`
+- `gradle-wrapper.properties` and `maven-wrapper.properties`, and what is under `.mvn/`
+- `.gitmodules`
+
+An update in such a file could not be applied, and an update that cannot be applied takes its whole group with it. So the plugin tells Renovate to leave the dependencies of every protected file alone, in whatever directory the file is and whatever your configuration says about it. The result of a run lists them under `skipped`, with that reason. This holds wherever the skill runs, also in a session of your own where you could approve the edit, so that a group holds the same updates whoever builds it. A version that is also stated in one of these files, such as the one of Node.js in `.devcontainer/devcontainer.json`, is then a place its update does not reach, which is what the [review](#an-update-that-is-held-back) holds an update back for.
+
+Update these files yourself, or let Renovate do it in a run of its own, apart from the plugin. That run has to keep to these files and to a branch prefix of its own, for the reason in the [notes](#notes). With the configuration file left as it is, the settings of that run can say so, for example through its environment:
+
+```yaml
+env:
+  # Nothing is opened without approval on the Dependency Dashboard, and on another prefix than the plugin's.
+  RENOVATE_FORCE: '{"dependencyDashboardApproval":true,"branchPrefix":"renovate/protected/"}'
+  # Except what is in these files.
+  RENOVATE_PACKAGE_RULES: '[{"matchFileNames":["**/.mcp.json"],"force":{"dependencyDashboardApproval":false}}]'
+```
+
 ### What merges on its own
 
 | Pull request | Merges on its own |
@@ -495,7 +518,7 @@ An isolated pull request conflicts with the base branch as soon as another updat
 ## Notes
 
 - The plugin needs Node.js 24.22.3 or later, or 26.13.1 or later, which is what the version of Renovate it runs requires, and the [GitHub CLI](https://cli.github.com/) (`gh`), authenticated with access to the repository. Renovate is fetched with `npx` on each run, which downloads about 350 MB the first time.
-- Do not let the Renovate app open pull requests for the same repository. It treats branches under its prefix that it did not push as abandoned, and marks their pull requests so. Uninstall it for the repository, and keep the configuration file.
+- Do not let the Renovate app open pull requests for the same repository. It treats branches under its prefix that it did not push as abandoned, and marks their pull requests so. Uninstall it for the repository, and keep the configuration file. A run of Renovate that you configure yourself can go on beside the plugin when it uses another branch prefix: see [Files Claude Code does not edit](#files-claude-code-does-not-edit).
 - Without the app there is no Dependency Dashboard, and no pull requests raised by vulnerability alerts. An update your configuration holds back for approval on the dashboard (`dependencyDashboardApproval`) is therefore never opened.
 - The grouping, titles, labels and auto-merge setting are read from messages Renovate logs, which it does not promise to keep. The plugin runs the latest version of Renovate, looked up when a session begins and kept for the whole session. When a new version changes those messages, the plugin fails instead of deciding there is nothing to update: it does so when Renovate reports updates and the log names no branch for them, and when Renovate gave the repository up. Set `DEPENDENCY_UPDATER_RENOVATE_VERSION` to a version, such as `45.5.0`, to keep to one that is known to work. The plugin was written against 45.5.0. Whichever version runs, its own dependencies are installed as they were when that version was published, and not as they are at the moment of the run: a package that was published seconds ago may not be served by the registry yet, and nobody has run it.
 - Renovate decides from the history whether titles follow Conventional Commits, but not when it runs locally. The plugin makes that decision itself: when at least half of the last twenty commits have a prefix such as `deps:`, it tells Renovate to use one. A `semanticCommits` setting in your configuration takes precedence.

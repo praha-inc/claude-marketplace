@@ -33,7 +33,7 @@ The script runs Renovate on the base branch as it is on the remote, reads the pu
 
 If the script fails, stop and report the error. Do not work out the updates yourself.
 
-If `actions` is empty, there is nothing to do. Say so, mention what is in `left` and `problems`, and stop.
+If `actions` is empty, there is nothing to do. Say so, mention what is in `left` and `problems`, and the dependencies in `skipped` that are left out because Claude Code does not let their file be edited, and stop.
 
 ## 2. Prepare each action
 
@@ -190,4 +190,4 @@ Pass `--base` on when it was given with the command: the script publishes to the
 
 ## 4. Report
 
-Say what was done: the pull requests that were created, rebuilt or closed, with their URLs, and for a rebuilt one of kind `isolated` that its reviewer has to look at it again; the updates that were held back, each with its pull request and the reason in a sentence, since those wait for a decision; the actions that were skipped, abandoned or failed, with the reason; and what was in `left`. Pass on the warnings as they are, such as a pull request that will not merge on its own because its commit holds more than its updates.
+Say what was done: the pull requests that were created, rebuilt or closed, with their URLs, and for a rebuilt one of kind `isolated` that its reviewer has to look at it again; the updates that were held back, each with its pull request and the reason in a sentence, since those wait for a decision; the actions that were skipped, abandoned or failed, with the reason; and what was in `left`. Of `skipped`, name the dependencies that are left out because Claude Code does not let their file be edited: this plugin never updates them, so someone else has to. Pass on the warnings as they are, such as a pull request that will not merge on its own because its commit holds more than its updates.

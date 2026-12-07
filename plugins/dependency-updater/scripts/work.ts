@@ -290,8 +290,9 @@ const end = (directory: string, session: Session, action: OpenAction | FixAction
     process.stderr.write(`Nothing is changed in ${files.worktree}. Abandon the action when there is nothing to fix.\n`);
     return 1;
   }
-  // The description of a pull request that waits for a decision has to say what is to be decided.
-  if (action.type === 'open' && action.held === true && (!existsSync(files.notes) || readFileSync(files.notes, 'utf8').trim() === '')) {
+  // The description of a pull request that waits for a decision has to say what is to be
+  // decided. One that is rebuilt already says it, and publish.ts keeps what it says.
+  if (action.type === 'open' && action.held === true && action.pullRequest === null && (!existsSync(files.notes) || readFileSync(files.notes, 'utf8').trim() === '')) {
     process.stderr.write(`The update of ${action.id} is held back, and ${files.notes} does not say why. Write there what a person has to decide, and where in the repository it shows.\n`);
     return 1;
   }

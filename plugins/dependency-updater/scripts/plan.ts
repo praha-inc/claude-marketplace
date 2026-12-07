@@ -35,6 +35,7 @@ import {
   git,
   gitRaw,
   isOpenedBy,
+  namesToReview,
   printSummary,
   publishingAccount,
   reprintSummary,
@@ -138,6 +139,8 @@ const describe = (action: Action): Record<string, unknown> => {
       pullRequest: action.pullRequest,
       note: action.note,
       updates: action.updates,
+      // The dependencies of a group to look at before anything is applied.
+      ...(namesToReview(action).length === 0 ? {} : { toReview: namesToReview(action) }),
     };
   }
   return { ...action };

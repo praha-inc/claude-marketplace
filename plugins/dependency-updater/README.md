@@ -52,7 +52,7 @@ Settings that decide when Renovate itself would act, such as `schedule`, `prHour
 
 ### In GitHub Actions
 
-Two workflows run the two skills: one on a schedule, and one whenever the checks of a pull request of this plugin fail. Each has two jobs:
+Two workflows run the two skills: one on a schedule, and one whenever the checks of a pull request of this plugin complete. Each has two jobs:
 
 - **Prepare** has a token that can only read. A script of this plugin starts the session: it runs Renovate and works out what has to be done. Then Claude does the rest, when there is any. What should happen is written, as patches and a list of actions, to a directory that is passed on as an artifact.
 - **Publish** runs one script of this plugin, with a token that can write. It runs neither Claude nor any code of your repository or its dependencies.
@@ -217,7 +217,7 @@ jobs:
 - The plan is made in a step of its own, so that Claude is only started when an update is left to apply.
 - `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` keeps Claude Code from moving a command or an agent to the background. In a job, the session is over when Claude ends its turn, and what still runs in the background then never reports: an action that waited for it is left unprepared, which fails the publish job.
 - The plugin is loaded from the checkout, with `--plugin-dir`, so that the step that plans and Claude run the same scripts. `--add-dir` lets Claude work in the directory of the session, which is outside the checkout. `sparse-checkout` leaves the other plugins of the marketplace out of the job.
-- The allowed tools are what the skill needs: `node` to run the plugin's scripts, `Agent` to have the updates reviewed, `Read` without a path because the directory of the session is outside the checkout, `Write` and `Edit` to change the files, and the commands of your package manager that update the lock file without installing. Replace the pnpm commands with the ones for yours, as the skill lists them. Do not allow the package manager as a whole: installing would run the code of the dependencies.
+- The allowed tools are what the skill needs: `node` to run the plugin's scripts, `Agent` to have the updates reviewed and the ones that are held back prepared at the same time, `Read` without a path because the directory of the session is outside the checkout, `Write` and `Edit` to change the files, and the commands of your package manager that update the lock file without installing. Replace the pnpm commands with the ones for yours, as the skill lists them. Do not allow the package manager as a whole: installing would run the code of the dependencies.
 - `--disallowedTools "Read(//proc/**)"` keeps Claude from reading the environment of a process, which is where the tokens of the step are: see [What the review reads](#what-the-review-reads).
 - Renovate looks up releases on github.com with the token of the job (`GH_TOKEN`), which it needs for GitHub Actions and for presets it loads from a repository, and the release notes for the review are read with the same token. For a private registry, pass Renovate its credentials through the environment, for example `RENOVATE_HOST_RULES`.
 - Both checkouts fetch the whole history, because the commits are built on the commit the session began on.
@@ -280,8 +280,8 @@ jobs:
       # Add what the checks of the project need here, such as the package manager.
 
       # Reads the pull request and the logs of its failed checks. Claude is not running yet,
-      # and is not started when there is nothing to do, for example because a required check
-      # of the pull request is still running.
+      # and is not started when there is nothing to do: no check failed and no update waits
+      # for a change to the code, or a required check of the pull request is still running.
       - name: Read the state
         id: state
         env:
@@ -301,10 +301,10 @@ jobs:
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
-          # The run that failed was started by the App that pushed the branch.
+          # The run that completed was started by the App that pushed the branch.
           allowed_bots: your-app-slug
           prompt: |
-            The checks of a dependency update pull request of ${{ github.repository }} failed. Deal with it with the dependency-updater:fix skill.
+            The checks of a dependency update pull request of ${{ github.repository }} completed, and it needs work. Deal with it with the dependency-updater:fix skill.
             Its arguments: --session ${{ runner.temp }}/dependency-updater
           claude_args: |
             --plugin-dir "${{ github.workspace }}/.claude-marketplace/plugins/dependency-updater"
@@ -392,7 +392,7 @@ The look is that of the `reviewer` agent, which is given the worktree, the updat
 
 Claude chooses the units, from the names, the versions and the files of the updates, since which dependencies belong together is not something a script can tell. A script checks what must not depend on that choice: every update to review is in exactly one unit, and no unit holds more than twenty-five dependencies. Every agent is also given the other updates of the group in a few words, and names what has to be held together with what it holds.
 
-Allow the `Agent` tool in the workflow for it, as above. Where it cannot be started, Claude does the review itself, by the reasons that your repository alone decides, and without the release notes.
+Allow the `Agent` tool in the workflow for it, as above. Where it cannot be started, Claude does the review itself, by the reasons that your repository alone decides, and without the release notes, and prepares the pull requests that hold an update back one after another.
 
 A dependency that is held back is taken out of its group, and gets a pull request of its own that holds its update and nothing else. Dependencies that state the same thing, such as a runtime and its types, are held back together, in one pull request. Its description says what was found and where: the places that state the old version, or the change the release notes name with each place in your code that uses it and what would have to change there. It never merges on its own, and it is an isolated pull request in every other way: see [An isolated dependency](#an-isolated-dependency). The rest of the group goes on without it.
 

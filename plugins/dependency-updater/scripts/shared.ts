@@ -228,10 +228,14 @@ export const PUBLISHED_FILE_NAME = 'published';
  * has checks that were never run a second time, and holds updates nobody was asked to
  * look at.
  */
+const HAND_OVER_START = '<!-- dependency-updater:hand-over ';
+
 export const COMMENT_MARKERS = {
   fix: '<!-- dependency-updater:attempt:fix -->',
   isolate: '<!-- dependency-updater:attempt:isolate -->',
-  handOver: (head: string): string => `<!-- dependency-updater:hand-over ${head} -->`,
+  handOver: (head: string): string => `${HAND_OVER_START}${head} -->`,
+  /** What every hand-over starts with, whichever commit it was written for. */
+  handOverStart: HAND_OVER_START,
   rerun: (head: string): string => `<!-- dependency-updater:attempt:rerun ${head} -->`,
 } as const;
 

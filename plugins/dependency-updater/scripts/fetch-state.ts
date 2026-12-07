@@ -175,8 +175,10 @@ const main = (): number => {
     }
 
     const fixAttempts = comments.filter((comment) => comment.includes(COMMENT_MARKERS.fix)).length;
-    // Held back until the code is changed, which nobody has tried yet.
-    const awaitsFix = marker.kind === 'isolated' && marker.held === true && marker.needsFix === true && fixAttempts === 0;
+    // Held back until the code is changed, which was not tried yet. A hand-over counts as a try,
+    // also one of an earlier commit: rebuilding the pull request does not make the change possible.
+    const tried = 0 < fixAttempts || comments.some((comment) => comment.includes(COMMENT_MARKERS.handOverStart));
+    const awaitsFix = marker.kind === 'isolated' && marker.held === true && marker.needsFix === true && !tried;
 
     const checks = judgeChecks(fetchChecks(repository.name, pullRequest.number));
     if (checks.running) {

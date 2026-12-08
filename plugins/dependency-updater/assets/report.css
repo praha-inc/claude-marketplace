@@ -435,6 +435,36 @@ code {
     list-style: none;
   }
 
+  /* The line of a section: its name leads to it, and the rest of the line folds its list. */
+  .contents summary {
+    display: flex;
+    gap: var(--space-xs);
+    align-items: baseline;
+    padding-right: var(--space-xxs);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .contents summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .contents summary::after {
+    content: '';
+    flex: none;
+    align-self: center;
+    width: 6px;
+    height: 6px;
+    border-right: var(--line-width) solid var(--color-text-secondary);
+    border-bottom: var(--line-width) solid var(--color-text-secondary);
+    transform: translateY(-2px) rotate(45deg);
+  }
+
+  .contents details[open] > summary::after {
+    transform: translateY(1px) rotate(-135deg);
+  }
+
   .contents a {
     display: block;
     padding: 2px var(--space-xs);
@@ -449,9 +479,7 @@ code {
   }
 
   .contents .category {
-    display: flex;
-    gap: var(--space-xs);
-    justify-content: space-between;
+    flex: 1;
     color: var(--badge-text, var(--color-text));
     font-weight: 700;
   }

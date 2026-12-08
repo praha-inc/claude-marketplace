@@ -26,8 +26,9 @@
   line that the reader opens. Nothing but HTML and the stylesheet does that.
 
   Where the window is wide, the sections are listed beside the page and stay there while it
-  scrolls, with the dependencies of the open ones by name. Where it is not, the counts under
-  the title lead to the sections instead.
+  scrolls, each with its dependencies by name, and each can be folded: the name of a section
+  leads to it, and the rest of its line folds its list. Where the window is not wide, the
+  counts under the title lead to the sections instead.
 #-->
 <!doctype html>
 <html lang="en">
@@ -46,14 +47,12 @@
 <div class="page">
 <nav class="contents" aria-label="Sections">
   <!-- each sections -->
-  <div data-impact="{{impact}}">
-    <a class="category" href="#{{impact}}">{{label}} <span class="count">{{count}}</span></a>
-    <!-- if open -->
+  <details data-impact="{{impact}}" open>
+    <summary><a class="category" href="#{{impact}}">{{label}}</a> <span class="count">{{count}}</span></summary>
     <ul>
       <!-- each dependencies --><li><a href="#{{anchor}}">{{name}}</a></li><!-- end each dependencies -->
     </ul>
-    <!-- end if open -->
-  </div>
+  </details>
   <!-- end each sections -->
 </nav>
 <main class="report">

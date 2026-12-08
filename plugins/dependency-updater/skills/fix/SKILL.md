@@ -50,6 +50,8 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/worktree.ts" <sessionDirectory>
 
 The script creates the worktree, prints its path, and checks out in it the submodules that the checkout has, which git leaves empty in a new worktree. When it prints `missingSubmodules`, those could not be checked out and are empty: a check that reads them cannot run there, and neither can one that needs a submodule the checkout does not have. Say so in the notes when that is what kept you from reproducing a failure, so that whoever set the job up can give it the submodule.
 
+A worktree only holds what is committed, so a file that git ignores and a check reads, such as an `.env`, is not in it. Whoever started the session can name such files, and the script copies them from the checkout: `copiedFiles` lists the ones that are there, so do not create or copy those yourself, and `notCopied` the ones that are not, each with the reason. When a check fails for a file that is in neither list, say so in the notes, so that whoever set the job up can name it.
+
 Install the dependencies there the way the project does, and run the checks that failed, as its CI workflows and scripts define them. Remove the worktree when you are done with it: the same command with `--remove` after the directory of the session.
 
 Then start the `dependency-updater:investigator` agent. Give it the paths of the log files, the `updates`, the path of the worktree, and the command that reproduces each failure, or that you could not reproduce it. It reports one of:
@@ -100,7 +102,7 @@ For every action with `"status": "pending"`, one after another.
 node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" begin <sessionDirectory> <id>
 ```
 
-It creates a worktree and prints its path: at the base branch for an action of type `open`, and at the head of the pull request for one of type `fix`. It has the submodules of the checkout, and names the ones it could not check out as `missingSubmodules`, as in step 2. Make every change inside that worktree.
+It creates a worktree and prints its path: at the base branch for an action of type `open`, and at the head of the pull request for one of type `fix`. It has the submodules of the checkout and the files the session names, and it prints `missingSubmodules`, `copiedFiles` and `notCopied` as in step 2. Make every change inside that worktree.
 
 ### Apply the update (type `open` only)
 

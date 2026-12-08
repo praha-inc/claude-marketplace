@@ -10,8 +10,9 @@
  *
  * - `begin` creates the worktree: at the base branch for an action that opens a pull
  *   request, and at the head of the pull request for one that fixes it. The submodules the
- *   checkout has are checked out in it too. For a group with updates to review, it prints
- *   them in a few words, for the review to be split into units.
+ *   checkout has are checked out in it too, and the files the session names are copied to
+ *   it. For a group with updates to review, it prints them in a few words, for the review
+ *   to be split into units.
  * - `verify` checks that the updates of an `open` action were applied, by asking Renovate
  *   again in the worktree: an update that was applied is no longer reported. For a group it
  *   also checks that its updates were reviewed, which review.ts records, and that none the
@@ -129,13 +130,13 @@ const begin = (directory: string, session: Session, action: OpenAction | FixActi
   if (run('git', ['cat-file', '-e', `${start}^{commit}`]).status !== 0) {
     git(['fetch', '--quiet', 'origin', action.type === 'open' ? session.baseRef : action.branch]);
   }
-  const missingSubmodules = addWorktree(worktree, start);
+  const extras = addWorktree(worktree, start, session.worktreeFiles);
 
   const reviewed = toReview(action);
   print({
     worktree,
-    // Submodules the checkout has, which could not be checked out in the worktree: what needs them does not run there.
-    ...(0 < missingSubmodules.length ? { missingSubmodules } : {}),
+    // The files the worktree got from the checkout, and the files and submodules it could not get: what needs those does not run there.
+    ...extras,
     action: action.id,
     type: action.type,
     ...(action.type === 'open'

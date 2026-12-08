@@ -8,8 +8,10 @@
  *
  * The submodules the checkout has are checked out in the worktree too, from the checkout
  * and not from their remote: git leaves the submodules of a new worktree empty, and what
- * the project runs may need them. Prints JSON with the `worktree`, and with
- * `missingSubmodules` when one of them could not be checked out.
+ * the project runs may need them. The files the session names, which git ignores, are
+ * copied from the checkout as well. Prints JSON with the `worktree`, with `copiedFiles`
+ * when there are any, and with `notCopied` and `missingSubmodules` when a file could not
+ * be copied or a submodule could not be checked out.
  */
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -39,7 +41,7 @@ const main = (): number => {
       return 0;
     }
 
-    const { pullRequest } = readSession(directory);
+    const { pullRequest, worktreeFiles } = readSession(directory);
     if (pullRequest === undefined || pullRequest === null) {
       throw new Error('The session is not about a pull request, so there is no failure of one to reproduce.');
     }
@@ -49,8 +51,8 @@ const main = (): number => {
     if (run('git', ['cat-file', '-e', `${pullRequest.head}^{commit}`]).status !== 0) {
       git(['fetch', '--quiet', 'origin', pullRequest.marker.branch]);
     }
-    const missingSubmodules = addWorktree(worktree, pullRequest.head);
-    process.stdout.write(`${JSON.stringify({ worktree, ...(0 < missingSubmodules.length ? { missingSubmodules } : {}) }, null, 2)}\n`);
+    const extras = addWorktree(worktree, pullRequest.head, worktreeFiles);
+    process.stdout.write(`${JSON.stringify({ worktree, ...extras }, null, 2)}\n`);
     return 0;
   } catch (error) {
     process.stderr.write(`${errorMessage(error)}\n`);

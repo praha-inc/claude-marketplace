@@ -4,7 +4,8 @@
  * the page holds, and whoever gives the values cannot change that.
  *
  * - `{{name}}` is replaced by a value. A text is escaped for HTML. Only what the caller
- *   marks as HTML it wrote itself is put in as it is.
+ *   marks as HTML it wrote itself, with `html`, is put in as it is. Anything else is refused:
+ *   a value that was read from a file can have any shape, and never that of such a mark.
  * - `<!-- each name -->` to `<!-- end each name -->` is written once for each entry of a list.
  *   Inside it, the values of the entry are found first, then the ones around it.
  * - `<!-- if name -->` to `<!-- end if name -->` is written only when the value is there:
@@ -14,10 +15,22 @@
  * A value is never read again once it is written, so a text that looks like a place or a
  * block is shown as it is.
  */
-import { escapeHtml } from './shared.ts';
+import { escapeHtml, isRecord } from './shared.ts';
 
-/** HTML the caller wrote itself, which is put into the page as it is. */
-export type Html = { html: string };
+/**
+ * HTML the caller wrote itself, which is put into the page as it is. It is a class and not
+ * an object with a key: nothing that is read from JSON is one of these.
+ */
+export class Html {
+  readonly text: string;
+
+  constructor(text: string) {
+    this.text = text;
+  }
+}
+
+/** Marks a text as HTML the caller wrote itself. */
+export const html = (text: string): Html => new Html(text);
 
 export type Value = string | Html | Values[];
 
@@ -71,11 +84,19 @@ const find = (name: string, scopes: Values[]): Value => {
   throw new Error(`The template asks for "${name}", which it is not given.`);
 };
 
-const isThere = (value: Value): boolean => {
+/** The text a value is written as: escaped, unless the caller marked it as its own HTML. */
+const textOf = (name: string, value: Value): string => {
   if (typeof value === 'string') {
-    return value !== '';
+    return escapeHtml(value);
   }
-  return Array.isArray(value) ? 0 < value.length : value.html !== '';
+  if (value instanceof Html) {
+    return value.text;
+  }
+  throw new TypeError(`The template is given "${name}" as something that is neither a text nor a list.`);
+};
+
+const isThere = (name: string, value: Value): boolean => {
+  return Array.isArray(value) ? 0 < value.length : textOf(name, value) !== '';
 };
 
 const write = (nodes: Node[], scopes: Values[]): string => {
@@ -88,15 +109,20 @@ const write = (nodes: Node[], scopes: Values[]): string => {
       if (Array.isArray(value)) {
         throw new TypeError(`The template writes "${node.name}" as a value, and it is a list.`);
       }
-      return typeof value === 'string' ? escapeHtml(value) : value.html;
+      return textOf(node.name, value);
     }
     if (node.kind === 'if') {
-      return isThere(value) ? write(node.children, scopes) : '';
+      return isThere(node.name, value) ? write(node.children, scopes) : '';
     }
     if (!Array.isArray(value)) {
       throw new TypeError(`The template repeats "${node.name}", and it is not a list.`);
     }
-    return value.map((entry) => write(node.children, [...scopes, entry])).join('');
+    return value.map((entry) => {
+      if (!isRecord(entry)) {
+        throw new TypeError(`The template repeats "${node.name}", and an entry of it holds no values.`);
+      }
+      return write(node.children, [...scopes, entry]);
+    }).join('');
   }).join('');
 };
 

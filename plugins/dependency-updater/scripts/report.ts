@@ -9,9 +9,10 @@
  *
  * It reads the session and nothing else, and needs no token. The page is the template
  * `templates/report.html` with the stylesheet `assets/report.css`, filled in here: whoever
- * prepared the session decides what a summary says, and never what the page is. The text
- * of a summary is escaped, and the page allows itself neither scripts nor requests, so it
- * can be opened whatever the release notes of a dependency said.
+ * prepared the session decides what a summary says, and never what the page is. An action
+ * that is not what publish.ts opens a pull request from is left out, every value of the
+ * session is written as text, and the page allows itself neither scripts nor requests, so
+ * it can be opened whatever the release notes of a dependency said.
  *
  * The file is written only when a pull request of the session has a summary to show. In a
  * workflow, the step gets the output `written`: `true` when there is a file to upload, and
@@ -21,9 +22,9 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { describeChange, errorMessage, readSession, setOutput, slug } from './shared.ts';
+import { describeChange, errorMessage, isUpdate, readSession, setOutput, slug } from './shared.ts';
 import { boundSummaries, dependencyNames, IMPACT_LABELS, IMPACTS, toHtml } from './summaries.ts';
-import { fill } from './template.ts';
+import { fill, html } from './template.ts';
 
 import type { Impact, OpenAction, Session, Summary, Update } from './shared.ts';
 import type { Values } from './template.ts';
@@ -57,14 +58,14 @@ const sourceOf = (updates: Update[]): string => {
 const dependency = (depName: string, updates: Update[], summary: Summary | undefined): Values => {
   const own = updates.filter((update) => update.depName === depName);
   const impact: Impact = summary?.impact ?? 'unknown';
-  const list = (texts: string[]): Values[] => texts.map((text) => ({ text: { html: toHtml(text) } }));
+  const list = (texts: string[]): Values[] => texts.map((text) => ({ text: html(toHtml(text)) }));
   return {
     name: depName,
     impact,
     label: IMPACT_LABELS[impact],
     versions: distinct(own.map((update) => describeChange(update))).join(', '),
     types: distinct(own.map((update) => update.updateType)).join(', '),
-    headline: { html: toHtml(summary?.headline ?? NOT_SUMMARISED) },
+    headline: html(toHtml(summary?.headline ?? NOT_SUMMARISED)),
     changes: list(summary?.changes ?? []),
     places: list(summary?.places ?? []),
     files: distinct(own.map((update) => update.packageFile)).join(', '),
@@ -72,10 +73,28 @@ const dependency = (depName: string, updates: Update[], summary: Summary | undef
   };
 };
 
+/**
+ * Whether an action is one publish.ts opens a pull request for, with what the page shows of
+ * it as the session should hold it. The session is written by the job before this one, so
+ * what it holds is checked here as publish.ts checks it, and an action that fails is left
+ * out of the page as it is left without a pull request.
+ */
+const isShown = (action: Session['actions'][number]): action is OpenAction => {
+  const candidate: Record<string, unknown> = action;
+  return candidate['type'] === 'open'
+    && candidate['status'] === 'prepared'
+    && typeof candidate['title'] === 'string'
+    && candidate['title'].trim() !== ''
+    && typeof candidate['branch'] === 'string'
+    && Array.isArray(candidate['updates'])
+    && 0 < candidate['updates'].length
+    && candidate['updates'].every((update) => isUpdate(update));
+};
+
 /** The pull requests of a session that have a summary to show, each with the summaries of its updates. */
 const shown = (session: Session): { action: OpenAction; summaries: Summary[] }[] => {
   return session.actions
-    .filter((action): action is OpenAction => action.type === 'open' && action.status === 'prepared')
+    .filter((action) => isShown(action))
     .map((action) => ({ action, summaries: boundSummaries(action.summaries, action.updates) }))
     .filter(({ summaries }) => 0 < summaries.length);
 };
@@ -100,7 +119,7 @@ const page = (session: Session, entries: { action: OpenAction; summaries: Summar
       title: action.title,
       kind: kindOf(action),
       branch: action.branch,
-      number: action.pullRequest === null ? '' : `#${action.pullRequest}`,
+      number: typeof action.pullRequest === 'number' ? `#${action.pullRequest}` : '',
       counts: countsOf(own),
       dependencies: names.map((depName) => dependency(depName, action.updates, summaries.find((summary) => summary.depName === depName))),
     };
@@ -111,7 +130,7 @@ const page = (session: Session, entries: { action: OpenAction; summaries: Summar
     baseRef: session.baseRef,
     prepared: `${prepared.toISOString().slice(0, 16).replace('T', ' ')} UTC`,
     // The one value that is not text: the stylesheet of this plugin.
-    styles: { html: readFileSync(path.join(ROOT, 'assets', 'report.css'), 'utf8') },
+    styles: html(readFileSync(path.join(ROOT, 'assets', 'report.css'), 'utf8')),
     pullRequests,
     legend: countsOf(impacts).map(({ impact, label }) => ({ impact: impact as string, label: label as string })),
   });

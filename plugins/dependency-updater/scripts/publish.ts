@@ -43,6 +43,7 @@ import {
   COMMENT_MARKERS,
   currentRepository,
   decodeMarker,
+  describeChange,
   displayTarget,
   errorMessage,
   FOOTER_START,
@@ -56,7 +57,6 @@ import {
   notesOf,
   PUBLISHED_FILE_NAME,
   readSession,
-  rewritesDeclaration,
   run,
   setOutput,
   slug,
@@ -362,19 +362,6 @@ const onlyUpdates = (start: string, head: string, updates: Update[]): boolean =>
   });
 };
 
-const describeChange = (update: Update): string => {
-  if (update.currentValue !== update.newValue && update.newValue !== null) {
-    return `\`${update.currentValue ?? ''}\` → \`${update.newValue}\``;
-  }
-  if (!rewritesDeclaration(update)) {
-    return `→ \`${update.newVersion ?? update.newValue ?? ''}\` (lock file)`;
-  }
-  const short = (digest: string | null): string => (digest ?? '').replace(/^sha\d+:/, '').slice(0, 7);
-  return update.currentDigest === null
-    ? `\`${update.currentValue ?? ''}\` pinned to \`${short(update.newDigest)}\``
-    : `\`${short(update.currentDigest)}\` → \`${short(update.newDigest)}\``;
-};
-
 /**
  * The description of a pull request. `summary` is the part that says what its updates
  * change, as summaries.ts writes it, and `notes` what was found out about them.
@@ -382,7 +369,7 @@ const describeChange = (update: Update): string => {
 const renderBody = (marker: Marker, notes: string, summary: string): string => {
   const rows = marker.updates.map((update) => {
     const name = update.sourceUrl === null ? update.depName : `[${update.depName}](${update.sourceUrl})`;
-    return `| ${name} | ${describeChange(update)} | ${update.updateType} | \`${update.packageFile}\` |`;
+    return `| ${name} | ${describeChange(update, (version) => `\`${version}\``)} | ${update.updateType} | \`${update.packageFile}\` |`;
   });
   const merging = marker.automerge
     ? 'It merges on its own once its checks pass, as the Renovate configuration lets its group: the change that makes it pass was judged fit for that when it was made.'

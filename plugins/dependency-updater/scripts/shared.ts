@@ -441,6 +441,29 @@ export const slug = (text: string): string => {
   return text.toLowerCase().replaceAll(/[^a-z0-9.]+/g, '-').replaceAll(/^[-.]+|[-.]+$/g, '');
 };
 
+/**
+ * Where an update goes, in a few words: from one version to the next, to a version the lock
+ * file alone moves to, or to a digest. `mark` is put around each version and digest, for a
+ * place that sets them apart, such as Markdown.
+ */
+export const describeChange = (update: Update, mark: (version: string) => string = (version) => version): string => {
+  if (update.currentValue !== update.newValue && update.newValue !== null) {
+    return `${mark(update.currentValue ?? '')} → ${mark(update.newValue)}`;
+  }
+  if (!rewritesDeclaration(update)) {
+    return `→ ${mark(update.newVersion ?? update.newValue ?? '')} (lock file)`;
+  }
+  const short = (digest: string | null): string => (digest ?? '').replace(/^sha\d+:/, '').slice(0, 7);
+  return update.currentDigest === null
+    ? `${mark(update.currentValue ?? '')} pinned to ${mark(short(update.newDigest))}`
+    : `${mark(short(update.currentDigest))} → ${mark(short(update.newDigest))}`;
+};
+
+/** Text as HTML shows it: with the characters that would be read as markup written out. */
+export const escapeHtml = (text: string): string => {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll('\'', '&#39;');
+};
+
 /** The version an update leads to, the way it is written in a title: `v1.2.3`, or a short digest. */
 export const displayTarget = (update: Update): string => {
   const version = update.newVersion ?? update.newValue;

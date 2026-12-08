@@ -21,7 +21,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { errorMessage, readSession, rewritesDeclaration, setOutput, slug } from './shared.ts';
+import { describeChange, errorMessage, readSession, setOutput, slug } from './shared.ts';
 import { boundSummaries, dependencyNames, IMPACT_LABELS, IMPACTS, toHtml } from './summaries.ts';
 import { fill } from './template.ts';
 
@@ -34,18 +34,6 @@ const ROOT = path.join(import.meta.dirname, '..');
 
 /** What the page says of a dependency nobody summarised. */
 const NOT_SUMMARISED = 'No summary: the review of this run did not read the release notes of this update.';
-
-/** Where an update goes, in a few characters. */
-const change = (update: Update): string => {
-  if (update.currentValue !== update.newValue && update.newValue !== null) {
-    return `${update.currentValue ?? ''} → ${update.newValue}`;
-  }
-  if (!rewritesDeclaration(update)) {
-    return `→ ${update.newVersion ?? update.newValue ?? ''} (lock file)`;
-  }
-  const short = (digest: string | null): string => (digest ?? '').replace(/^sha\d+:/, '').slice(0, 7);
-  return update.currentDigest === null ? `${update.currentValue ?? ''} pinned to ${short(update.newDigest)}` : `${short(update.currentDigest)} → ${short(update.newDigest)}`;
-};
 
 /** What kind of pull request an action opens, for the person who decides about it. */
 const kindOf = (action: OpenAction): string => {
@@ -74,7 +62,7 @@ const dependency = (depName: string, updates: Update[], summary: Summary | undef
     name: depName,
     impact,
     label: IMPACT_LABELS[impact],
-    versions: distinct(own.map((update) => change(update))).join(', '),
+    versions: distinct(own.map((update) => describeChange(update))).join(', '),
     types: distinct(own.map((update) => update.updateType)).join(', '),
     headline: { html: toHtml(summary?.headline ?? NOT_SUMMARISED) },
     changes: list(summary?.changes ?? []),

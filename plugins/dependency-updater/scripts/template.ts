@@ -14,7 +14,7 @@
  * A value is never read again once it is written, so a text that looks like a place or a
  * block is shown as it is.
  */
-import { escapeHtml } from './summaries.ts';
+import { escapeHtml } from './shared.ts';
 
 /** HTML the caller wrote itself, which is put into the page as it is. */
 export type Html = { html: string };

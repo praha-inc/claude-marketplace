@@ -9,7 +9,7 @@
  * and mentions nobody, and in HTML it is escaped. The one thing it may mark is code,
  * between backticks.
  */
-import { displayTarget, isRecord, SUMMARY_END, SUMMARY_START, targetKey } from './shared.ts';
+import { displayTarget, escapeHtml, isRecord, SUMMARY_END, SUMMARY_START, targetKey } from './shared.ts';
 
 import type { Impact, Summary, Update } from './shared.ts';
 
@@ -180,10 +180,6 @@ export const segments = (text: string): { code: boolean; text: string }[] => {
   return parts
     .map((part, index) => ({ code: index % 2 === 1 && (closed || index < parts.length - 1), text: part }))
     .filter((part) => part.text !== '');
-};
-
-export const escapeHtml = (text: string): string => {
-  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll('\'', '&#39;');
 };
 
 /** The text of a summary as HTML: escaped, with its code in `<code>`. */

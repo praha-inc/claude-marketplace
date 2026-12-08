@@ -1,7 +1,7 @@
 ---
 name: fix
 description: Deal with a dependency update pull request of this plugin whose checks failed. Finds out which update broke them, moves that dependency out of its group into a pull request of its own, and changes the code there so that the update passes. Also makes the change to the code that the review of the `update` skill held an update back for, on the pull request of that update, whether or not its checks failed. Use this whenever the user asks why a dependency update pull request fails, to fix one, or to take a failing dependency out of a group, and when running in CI after the checks of such a pull request finished, even if they do not name this skill.
-argument-hint: "<pull request number, URL or branch> [--output <directory>] [--base <branch>] [--session <directory>]"
+argument-hint: "<pull request number, URL or branch> [--output <directory>] [--base <branch>] [--copy <file>]... [--session <directory>]"
 ---
 
 # Fix a dependency update that fails its checks
@@ -21,10 +21,10 @@ The scripts are in `${CLAUDE_SKILL_DIR}/../../scripts/`.
 ## 1. Read the state
 
 ```sh
-node "${CLAUDE_SKILL_DIR}/../../scripts/fetch-state.ts" <pull request> [--output <directory>] [--base <branch>]
+node "${CLAUDE_SKILL_DIR}/../../scripts/fetch-state.ts" <pull request> [--output <directory>] [--base <branch>] [--copy <file>]...
 ```
 
-Pass `--output` and `--base` on when they were given with the command, and do not add them otherwise. A number or a URL names the pull request whatever branch it goes into. The name of a branch is looked up among the pull requests into the default branch, or into the one `--base` names. When `--session <directory>` was given, a step of a workflow read the state before you ran: run the script with `--session <directory>` and nothing else, and it prints what was found.
+Pass `--output`, `--base` and each `--copy` on when they were given with the command, and do not add them otherwise. `--copy` names a file that git ignores and the checks read, which the worktrees of the session then get from the checkout. A number or a URL names the pull request whatever branch it goes into. The name of a branch is looked up among the pull requests into the default branch, or into the one `--base` names. When `--session <directory>` was given, a step of a workflow read the state before you ran: run the script with `--session <directory>` and nothing else, and it prints what was found.
 
 The script prints JSON with a `decision`:
 
@@ -50,7 +50,7 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/worktree.ts" <sessionDirectory>
 
 The script creates the worktree, prints its path, and checks out in it the submodules that the checkout has, which git leaves empty in a new worktree. When it prints `missingSubmodules`, those could not be checked out and are empty: a check that reads them cannot run there, and neither can one that needs a submodule the checkout does not have. Say so in the notes when that is what kept you from reproducing a failure, so that whoever set the job up can give it the submodule.
 
-A worktree only holds what is committed, so a file that git ignores and a check reads, such as an `.env`, is not in it. Whoever started the session can name such files, and the script copies them from the checkout: `copiedFiles` lists the ones that are there, so do not create or copy those yourself, and `notCopied` the ones that are not, each with the reason. When a check fails for a file that is in neither list, say so in the notes, so that whoever set the job up can name it.
+A worktree only holds what is committed, so a file that git ignores and a check reads, such as an `.env`, is not in it. Such files can be named with `--copy` when the session is started, and the script copies them from the checkout: `copiedFiles` lists the ones that are there, so do not create or copy those yourself, and `notCopied` the ones that are not, each with the reason. When a check fails for a file that is in neither list, say so in the notes, so that whoever starts the next session can name it.
 
 Install the dependencies there the way the project does, and run the checks that failed, as its CI workflows and scripts define them. Remove the worktree when you are done with it: the same command with `--remove` after the directory of the session.
 

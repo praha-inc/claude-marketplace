@@ -787,12 +787,9 @@ const isInside = (parent: string, child: string): boolean => {
  * as a change of the worktree and end up in the patch of a pull request, and one the commit
  * holds is there already. The session names the file, and whoever prepares the session can
  * write to it, so nothing is read from outside the checkout or written outside the worktree.
+ * The file is a path from the root of the repository, as `pathWithin` writes it.
  */
-const copyIgnoredFile = (checkout: string, worktree: string, named: string): string | null => {
-  const file = pathWithin(named);
-  if (file === null) {
-    return 'It is not a path inside the repository.';
-  }
+const copyIgnoredFile = (checkout: string, worktree: string, file: string): string | null => {
   try {
     const source = path.join(checkout, file);
     const found = lstatSync(source, { throwIfNoEntry: false });
@@ -853,12 +850,22 @@ export const addWorktree = (worktree: string, start: string, files: string[] = [
   const missingSubmodules = checkOutSubmodules(checkout, worktree);
   const copiedFiles: string[] = [];
   const notCopied: { file: string; reason: string }[] = [];
-  for (const file of new Set(files)) {
-    const reason = copyIgnoredFile(checkout, worktree, file);
+  // The session is a file that can be written by hand: what is not a list of paths names nothing to copy.
+  const named: unknown[] = Array.isArray(files) ? files : [];
+  const seen = new Set<string>();
+  for (const entry of named) {
+    const file = typeof entry === 'string' ? pathWithin(entry) : null;
+    // One file is named once, however it is spelled.
+    const name = file ?? String(entry);
+    if (seen.has(name)) {
+      continue;
+    }
+    seen.add(name);
+    const reason = file === null ? 'It is not a path inside the repository.' : copyIgnoredFile(checkout, worktree, file);
     if (reason === null) {
-      copiedFiles.push(file);
+      copiedFiles.push(name);
     } else {
-      notCopied.push({ file, reason });
+      notCopied.push({ file: name, reason });
     }
   }
   return {

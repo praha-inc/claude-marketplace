@@ -653,7 +653,7 @@ const open = (context: Context, action: OpenAction): Outcome => {
     updates: updates,
     head,
     // What a later run reads to tell which updates of the group were looked at before.
-    ...(action.kind === 'group' && action.review?.done === true ? { reviewed: true } : {}),
+    ...(action.kind === 'group' && action.review?.done === true ? { reviewed: true, summarised: true } : {}),
     ...(held ? { held: true } : {}),
     ...(needsFix ? { needsFix: true } : {}),
   };

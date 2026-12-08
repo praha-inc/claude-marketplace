@@ -66,7 +66,8 @@ const sameUpdates = (marker: Marker, updates: Update[]): boolean => {
  * - An isolated pull request is rebuilt when it conflicts with the base branch, with the
  *   same updates, and left alone when someone else pushed to it.
  * - A pull request that is rebuilt keeps the summaries of its updates, for the ones that
- *   still lead to the version a summary was written for.
+ *   still lead to the version a summary was written for. A group that was reviewed before
+ *   reviews wrote summaries has every update looked at again when it is rebuilt, once.
  */
 export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: Input): Reconciliation => {
   const result: Reconciliation = { actions: [], left: [], excluded: [] };
@@ -153,14 +154,16 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
     } else {
       const marker = existing.marker as Marker;
       const reviewed = marker.reviewed === true;
+      // What needs no second look when the group is rebuilt. A review that left no summaries is made again, for them.
+      const looked = reviewed && marker.summarised === true ? marker.updates : [];
       if (existing.headRefOid !== marker.head) {
         leave(existing, 'Someone else pushed to the branch, so it is no longer rebuilt.');
       } else if (updates.length === 0) {
         close(existing, 'Every update of this group is now isolated in a pull request of its own.');
       } else if (!sameUpdates(marker, updates)) {
-        openGroup(branch, updates, existing.number, 'The updates of the group have changed.', reviewed ? marker.updates : [], marker.summaries);
+        openGroup(branch, updates, existing.number, 'The updates of the group have changed.', looked, marker.summaries);
       } else if (existing.mergeable === 'CONFLICTING') {
-        openGroup(branch, updates, existing.number, 'The branch conflicts with the base branch.', reviewed ? marker.updates : [], marker.summaries);
+        openGroup(branch, updates, existing.number, 'The branch conflicts with the base branch.', looked, marker.summaries);
       } else if (!reviewed) {
         openGroup(branch, updates, existing.number, 'The updates of the group were not reviewed yet.', []);
       } else if (existing.mergeStateStatus === 'BEHIND' && marker.automerge) {

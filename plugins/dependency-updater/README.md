@@ -351,7 +351,7 @@ jobs:
       #   id: publish
       #   env:
       #     HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-      #   run: node .../publish.ts "${RUNNER_TEMP}/dependency-updater" --pull-request "${HEAD_BRANCH}"
+      #   run: node .../publish.ts "${RUNNER_TEMP}/dependency-updater" --pull-request "${HEAD_BRANCH}" --report "${REPORT_URL}"
       # Add --no-automerge to have every fix wait for a person.
 
       # Rebuilds the group without the dependencies that were just isolated. A fix that took
@@ -460,7 +460,7 @@ Each update is marked with one of four words, which say how its changes bear on 
 | No breaking change | The notes name none. |
 | No release notes read | There were no notes, or the update was not looked at in a run that wrote summaries. |
 
-The page is a file that `report.ts` writes from the session, and a workflow uploads it as an artifact that is not put into an archive, which GitHub opens in the browser from a link. The steps are in [Updating](#updating), in the publish job. The link is in the description, under the lines. It opens the page in the same tab, for anyone who can read the repository and is signed in, and for as long as GitHub keeps the artifacts of the run: 90 days unless your repository says otherwise. After that the lines in the description are what is left. Run the skill by hand, and there is no page: the description has its lines, and no link.
+The page is a file that `report.ts` writes from the session, and a workflow uploads it as an artifact that is not put into an archive, which GitHub opens in the browser from a link. The steps are in [Updating](#updating), in the publish job. The link is in the description, under the lines. It opens the page in the same tab, for anyone who can read the repository and is signed in, and for as long as GitHub keeps the artifacts of the run: 90 days unless your repository says otherwise. After that the lines in the description are what is left. Run the skill by hand, and there is no page: the description has its lines, and no link. The workflow that fixes writes a page as well, for a dependency it takes out of its group, which keeps the summary it had there.
 
 The page always has the same shape. It is the template `templates/report.html`, drawn with the stylesheet `assets/report.css`, and the script fills in what the template names and nothing else. Edit the two to change what the page shows or how it looks. The design follows PrAha's design system, with the tokens and the rules of the diagrams of the [diagram-writer](../diagram-writer) plugin: flat, on white, and with colour only where there is something for you to look at, which is always said in words as well.
 
@@ -473,7 +473,7 @@ A summary is a reading of text that others wrote, so it is handled as text and n
 
 What it cannot be is checked: a summary says what the notes say, as the agent read them, and the notes can be wrong or written to mislead. The description and the page say so. Read the notes of a dependency before you rely on a line about it.
 
-A pull request that is rebuilt keeps the summaries of the updates it already held, so that a run which reviews two new updates of a group still shows what the other twenty change. They are kept in the marker of the description. Pull requests that were opened before the plugin wrote summaries show none until their updates change.
+A pull request that is rebuilt keeps the summaries of the updates it already held, so that a run which reviews two new updates of a group still shows what the other twenty change. They are kept in the marker of the description. A group that was opened before the plugin wrote summaries has every update looked at once more the next time it is rebuilt, and shows none until then. A pull request of a single dependency from before shows none.
 
 ### Fixing
 

@@ -79,6 +79,8 @@ export type Marker = {
   head: string;
   /** For a group: its updates were looked at one by one before they were applied. */
   reviewed?: boolean;
+  /** For a group: that look was one that says what each update changes. Without it, the updates are looked at once more when the group is rebuilt. */
+  summarised?: boolean;
   /** For an isolated pull request: the review of its group held the update back. */
   held?: boolean;
   /**

@@ -450,19 +450,23 @@ code {
     display: none;
   }
 
-  .contents summary::after {
+  /*
+   * The mark that folds the list stands in the line of the count, so that the two stay
+   * together on the first line of a name that takes two.
+   */
+  .contents .count::after {
     content: '';
-    flex: none;
-    align-self: center;
+    display: inline-block;
     width: 6px;
     height: 6px;
+    margin-left: var(--space-xs);
     border-right: var(--line-width) solid var(--color-text-secondary);
     border-bottom: var(--line-width) solid var(--color-text-secondary);
-    transform: translateY(-2px) rotate(45deg);
+    transform: translateY(-3px) rotate(45deg);
   }
 
-  .contents details[open] > summary::after {
-    transform: translateY(1px) rotate(-135deg);
+  .contents details[open] > summary .count::after {
+    transform: translateY(0) rotate(-135deg);
   }
 
   .contents a {
@@ -484,9 +488,13 @@ code {
     font-weight: 700;
   }
 
+  /* The counts stand in one column: figures of one width, and the mark after each at the same place. */
   .contents .count {
+    flex: none;
     color: var(--color-text-secondary);
     font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .counts {

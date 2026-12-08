@@ -192,17 +192,18 @@ export const toHtml = (text: string): string => {
 /**
  * Text that GitHub shows as it is written. Its Markdown is escaped, and a character that
  * is not shown is put where GitHub would otherwise make a link of it: after the `@` of a
- * mention, after the `#` of a reference to an issue, inside the `://` of an address and
- * after a `www`. A summary notifies nobody and leads nowhere.
+ * mention, after the `#` or the `GH-` of a reference to an issue, inside the `://` of an
+ * address and after a `www`. A summary notifies nobody and leads nowhere. A backtick is
+ * escaped as well: the code of a summary is told apart before this, and a name has none.
  */
 const plainMarkdown = (text: string): string => {
   return text
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
-    .replaceAll(/[\\*_[\]()|~!]/g, String.raw`\$&`)
+    .replaceAll(/[\\*_[\]()|~!`]/g, String.raw`\$&`)
     // In one pass: what is put in holds a `#` itself.
-    .replaceAll(/[@#]|:(?=\/\/)|\bwww\./gi, '$&&#8203;');
+    .replaceAll(/[@#]|:(?=\/\/)|\bwww\.|\bGH-(?=\d)/gi, '$&&#8203;');
 };
 
 /** The text of a summary as Markdown, with its code in a code span. */

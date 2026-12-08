@@ -63,11 +63,13 @@ const sourceOf = (updates: Update[]): string => {
   return /^https:\/\/[^\s"'<>]+$/.test(url) ? url : '';
 };
 
-const dependency = (depName: string, updates: Update[], summary: Summary | undefined): Values => {
+const dependency = (depName: string, anchor: string, updates: Update[], summary: Summary | undefined): Values => {
   const own = updates.filter((update) => update.depName === depName);
   const list = (texts: string[]): Values[] => texts.map((text) => ({ text: html(toHtml(text)) }));
   const notes = notesLink(updates, summary);
   return {
+    // Where a link of the page leads to it: a number, and never its name.
+    anchor,
     name: depName,
     versions: distinct(own.map((update) => describeChange(update))).join(', '),
     types: distinct(own.map((update) => update.updateType)).join(', '),
@@ -125,7 +127,7 @@ const sectionsOf = (updates: Update[], summaries: Summary[]): Values[] => {
       label: IMPACT_LABELS[section.impact],
       count: String(section.names.length),
       open: OPEN.has(section.impact) ? 'open' : '',
-      dependencies: section.names.map((depName) => dependency(depName, updates, summaryOf(depName))),
+      dependencies: section.names.map((depName) => dependency(depName, `dependency-${names.indexOf(depName) + 1}`, updates, summaryOf(depName))),
     }));
 };
 

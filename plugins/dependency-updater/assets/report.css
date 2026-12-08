@@ -82,14 +82,22 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* The width of a pull request on GitHub, which is what the reader comes from. */
+/* The width of a pull request on GitHub, which is what the reader comes from. A wide window gets more: see the end. */
+.page {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: var(--space-lg);
+}
+
 .report {
   display: flex;
   flex-direction: column;
   gap: var(--space-xl);
-  max-width: 880px;
-  margin: 0 auto;
-  padding: var(--space-lg);
+}
+
+/* The list of the sections, which only a wide window has room for. */
+.contents {
+  display: none;
 }
 
 h1,
@@ -223,6 +231,17 @@ code {
   border-top: 1px solid var(--color-border);
 }
 
+/* Where a link of the page led. */
+.section,
+.dependency {
+  scroll-margin-top: var(--space-md);
+}
+
+.dependency:target {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
 /* Folded: the name, the versions and the headline on a line. Open: the headline below, in full. */
 .dependency > summary {
   display: grid;
@@ -287,6 +306,12 @@ code {
   flex-direction: column;
   gap: var(--space-sm);
   padding: var(--space-xxs) var(--space-md) var(--space-md);
+}
+
+/* A line of text stays short enough to read, however wide its box is. */
+.dependency[open] .headline,
+.dependency .body > * {
+  max-width: 52rem;
 }
 
 .dependency h4 {
@@ -375,10 +400,83 @@ code {
   background: var(--color-surface);
 }
 
+/*
+ * A wide window: the sections are listed beside the page, and stay there while it scrolls,
+ * and the page takes the width that is left, so that a folded headline fits on its line.
+ * The counts under the title say the same as the list, and are left out.
+ */
+@media (min-width: 1100px) {
+  .page {
+    display: grid;
+    grid-template-columns: 15rem minmax(0, 1fr);
+    gap: var(--space-xl);
+    max-width: 1360px;
+  }
+
+  .contents {
+    position: sticky;
+    top: var(--space-lg);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+    align-self: start;
+    max-height: calc(100vh - 2 * var(--space-lg));
+    padding-right: var(--space-md);
+    border-right: 1px solid var(--color-border);
+    overflow-y: auto;
+    font-size: var(--font-size-75);
+  }
+
+  .contents ul {
+    display: flex;
+    flex-direction: column;
+    margin-top: var(--space-xxs);
+    padding: 0;
+    list-style: none;
+  }
+
+  .contents a {
+    display: block;
+    padding: 2px var(--space-xs);
+    border-radius: var(--radius-sm);
+    color: var(--color-text-secondary);
+    text-decoration: none;
+  }
+
+  .contents a:hover {
+    background: var(--color-surface-gray);
+    color: var(--color-text);
+  }
+
+  .contents .category {
+    display: flex;
+    gap: var(--space-xs);
+    justify-content: space-between;
+    color: var(--badge-text, var(--color-text));
+    font-weight: 700;
+  }
+
+  .contents .count {
+    color: var(--color-text-secondary);
+    font-weight: 400;
+  }
+
+  .counts {
+    display: none;
+  }
+
+  .dependency > summary {
+    grid-template-columns: minmax(0, 15rem) minmax(0, 9rem) minmax(0, 1fr) var(--space-sm);
+  }
+}
+
 @media (max-width: 600px) {
+  .page {
+    padding: var(--space-md);
+  }
+
   .report {
     gap: var(--space-lg);
-    padding: var(--space-md);
   }
 
   /* As in a box of its own: the headline goes below the name and the versions. */
@@ -393,5 +491,20 @@ code {
   .headline {
     grid-row: 2;
     grid-column: 1 / -1;
+  }
+}
+
+/* On paper there is nothing to click: the list beside the page is left out, and the counts say what it said. */
+@media print {
+  .page {
+    display: block;
+  }
+
+  .contents {
+    display: none;
+  }
+
+  .counts {
+    display: flex;
   }
 }

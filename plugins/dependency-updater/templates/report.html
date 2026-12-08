@@ -16,14 +16,18 @@
 
   The page                title, repository, number, branch, baseRef, kind, prepared, styles, sections
   A section               impact, label, count, open, dependencies
-  A dependency            name, versions, types, headline, changes, places, files, sourceUrl, notesUrl,
-                          notesLabel
+  A dependency            anchor, name, versions, types, headline, changes, places, files, sourceUrl,
+                          notesUrl, notesLabel
   A change, a place       text
 
   A section holds the dependencies of one mark, and the page has one for each mark that has
   any, what needs a look first. Every dependency is a <details>: in a section that is `open`,
   the ones a reader has to look at, it shows everything, and in the others it is folded to a
   line that the reader opens. Nothing but HTML and the stylesheet does that.
+
+  Where the window is wide, the sections are listed beside the page and stay there while it
+  scrolls, with the dependencies of the open ones by name. Where it is not, the counts under
+  the title lead to the sections instead.
 #-->
 <!doctype html>
 <html lang="en">
@@ -39,6 +43,19 @@
 </style>
 </head>
 <body>
+<div class="page">
+<nav class="contents" aria-label="Sections">
+  <!-- each sections -->
+  <div data-impact="{{impact}}">
+    <a class="category" href="#{{impact}}">{{label}} <span class="count">{{count}}</span></a>
+    <!-- if open -->
+    <ul>
+      <!-- each dependencies --><li><a href="#{{anchor}}">{{name}}</a></li><!-- end each dependencies -->
+    </ul>
+    <!-- end if open -->
+  </div>
+  <!-- end each sections -->
+</nav>
 <main class="report">
   <header>
     <h1>{{title}}</h1>
@@ -54,7 +71,7 @@
     <h2>{{label}} <span class="count">{{count}}</span></h2>
     <div class="dependencies">
       <!-- each dependencies -->
-      <details class="dependency"<!-- if open --> open<!-- end if open -->>
+      <details class="dependency" id="{{anchor}}"<!-- if open --> open<!-- end if open -->>
         <summary>
           <h3>{{name}}</h3>
           <span class="versions">{{versions}}</span>
@@ -85,5 +102,6 @@
   </section>
   <!-- end each sections -->
 </main>
+</div>
 </body>
 </html>

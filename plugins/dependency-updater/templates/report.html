@@ -14,11 +14,16 @@
 
   A name that report.ts does not give is an error, and so is a block that is not closed.
 
-  The page                title, repository, number, branch, baseRef, kind, prepared, styles, counts, dependencies
-  A count                 impact, label, count
-  A dependency            name, impact, label, versions, types, headline, changes, places, files, sourceUrl,
-                          notesUrl, notesLabel
+  The page                title, repository, number, branch, baseRef, kind, prepared, styles, sections
+  A section               impact, label, count, open, dependencies
+  A dependency            name, versions, types, headline, changes, places, files, sourceUrl, notesUrl,
+                          notesLabel
   A change, a place       text
+
+  A section holds the dependencies of one mark, and the page has one for each mark that has
+  any, what needs a look first. Every dependency is a <details>: in a section that is `open`,
+  the ones a reader has to look at, it shows everything, and in the others it is folded to a
+  line that the reader opens. Nothing but HTML and the stylesheet does that.
 #-->
 <!doctype html>
 <html lang="en">
@@ -39,40 +44,46 @@
     <h1>{{title}}</h1>
     <p>{{repository}}<!-- if number --> {{number}}<!-- end if number -->: <code>{{branch}}</code> into <code>{{baseRef}}</code>. {{kind}}. Prepared {{prepared}}.</p>
     <p class="counts">
-      <!-- each counts --><span class="badge" data-impact="{{impact}}">{{count}} × {{label}}</span><!-- end each counts -->
+      <!-- each sections --><a class="badge" data-impact="{{impact}}" href="#{{impact}}">{{count}} × {{label}}</a><!-- end each sections -->
     </p>
     <p class="notice">Summarised by Claude from the release notes of each dependency, and not checked by anyone. Read the notes of a dependency before relying on what is said about it here.</p>
   </header>
 
-  <section class="dependencies">
-    <!-- each dependencies -->
-    <article class="dependency" data-impact="{{impact}}">
-      <header>
-        <h2>{{name}}</h2>
-        <span class="versions">{{versions}}</span>
-        <span class="badge">{{label}}</span>
-      </header>
-      <p class="headline">{{headline}}</p>
-      <!-- if places -->
-      <div>
-        <h3>In this repository</h3>
-        <ul>
-          <!-- each places --><li>{{text}}</li><!-- end each places -->
-        </ul>
-      </div>
-      <!-- end if places -->
-      <!-- if changes -->
-      <div>
-        <h3>What changed</h3>
-        <ul>
-          <!-- each changes --><li>{{text}}</li><!-- end each changes -->
-        </ul>
-      </div>
-      <!-- end if changes -->
-      <p class="files">{{types}} · {{files}}<!-- if sourceUrl --> · <a href="{{sourceUrl}}" rel="noopener noreferrer">Source</a><!-- end if sourceUrl --><!-- if notesUrl --> · <a href="{{notesUrl}}" rel="noopener noreferrer">{{notesLabel}}</a><!-- end if notesUrl --></p>
-    </article>
-    <!-- end each dependencies -->
+  <!-- each sections -->
+  <section class="section" id="{{impact}}" data-impact="{{impact}}">
+    <h2>{{label}} <span class="count">{{count}}</span></h2>
+    <div class="dependencies">
+      <!-- each dependencies -->
+      <details class="dependency"<!-- if open --> open<!-- end if open -->>
+        <summary>
+          <h3>{{name}}</h3>
+          <span class="versions">{{versions}}</span>
+          <span class="headline">{{headline}}</span>
+        </summary>
+        <div class="body">
+          <!-- if places -->
+          <div>
+            <h4>In this repository</h4>
+            <ul>
+              <!-- each places --><li>{{text}}</li><!-- end each places -->
+            </ul>
+          </div>
+          <!-- end if places -->
+          <!-- if changes -->
+          <div>
+            <h4>What changed</h4>
+            <ul>
+              <!-- each changes --><li>{{text}}</li><!-- end each changes -->
+            </ul>
+          </div>
+          <!-- end if changes -->
+          <p class="files">{{types}} · {{files}}<!-- if sourceUrl --> · <a href="{{sourceUrl}}" rel="noopener noreferrer">Source</a><!-- end if sourceUrl --><!-- if notesUrl --> · <a href="{{notesUrl}}" rel="noopener noreferrer">{{notesLabel}}</a><!-- end if notesUrl --></p>
+        </div>
+      </details>
+      <!-- end each dependencies -->
+    </div>
   </section>
+  <!-- end each sections -->
 </main>
 </body>
 </html>

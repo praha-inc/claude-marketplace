@@ -65,13 +65,10 @@ const sourceOf = (updates: Update[]): string => {
 
 const dependency = (depName: string, updates: Update[], summary: Summary | undefined): Values => {
   const own = updates.filter((update) => update.depName === depName);
-  const impact: Impact = summary?.impact ?? 'unknown';
   const list = (texts: string[]): Values[] => texts.map((text) => ({ text: html(toHtml(text)) }));
   const notes = notesLink(updates, summary);
   return {
     name: depName,
-    impact,
-    label: IMPACT_LABELS[impact],
     versions: distinct(own.map((update) => describeChange(update))).join(', '),
     types: distinct(own.map((update) => update.updateType)).join(', '),
     headline: html(toHtml(summary?.headline ?? NOT_SUMMARISED)),
@@ -110,17 +107,29 @@ const shown = (session: Session): { action: OpenAction; summaries: Summary[] }[]
     .filter(({ summaries }) => 0 < summaries.length);
 };
 
-/** How many dependencies of each impact there are, the ones with none left out. */
-const countsOf = (impacts: Impact[]): Values[] => {
+/** The marks whose dependencies are shown in full: the ones a reader has to look at. The others are folded to a line. */
+const OPEN = new Set<Impact>(['affected', 'breaking']);
+
+/**
+ * The dependencies of a pull request by their mark, what needs a look first, and a mark
+ * without any left out. One without a summary is shown as one nobody read the notes of.
+ */
+const sectionsOf = (updates: Update[], summaries: Summary[]): Values[] => {
+  const summaryOf = (depName: string): Summary | undefined => summaries.find((summary) => summary.depName === depName);
+  const names = dependencyNames(updates, summaries);
   return IMPACTS
-    .map((impact) => ({ impact, count: impacts.filter((candidate) => candidate === impact).length }))
-    .filter(({ count }) => 0 < count)
-    .map(({ impact, count }) => ({ impact, label: IMPACT_LABELS[impact], count: String(count) }));
+    .map((impact) => ({ impact, names: names.filter((depName) => (summaryOf(depName)?.impact ?? 'unknown') === impact) }))
+    .filter((section) => 0 < section.names.length)
+    .map((section) => ({
+      impact: section.impact,
+      label: IMPACT_LABELS[section.impact],
+      count: String(section.names.length),
+      open: OPEN.has(section.impact) ? 'open' : '',
+      dependencies: section.names.map((depName) => dependency(depName, updates, summaryOf(depName))),
+    }));
 };
 
 const page = (session: Session, action: OpenAction, summaries: Summary[], prepared: Date): string => {
-  const names = dependencyNames(action.updates, summaries);
-  const summaryOf = (depName: string): Summary | undefined => summaries.find((summary) => summary.depName === depName);
   return fill(readFileSync(path.join(ROOT, 'templates', 'report.html'), 'utf8'), {
     title: action.title,
     repository: session.repository,
@@ -131,8 +140,7 @@ const page = (session: Session, action: OpenAction, summaries: Summary[], prepar
     prepared: `${prepared.toISOString().slice(0, 16).replace('T', ' ')} UTC`,
     // The one value that is not text: the stylesheet of this plugin.
     styles: html(readFileSync(path.join(ROOT, 'assets', 'report.css'), 'utf8')),
-    counts: countsOf(names.map((depName) => summaryOf(depName)?.impact ?? 'unknown')),
-    dependencies: names.map((depName) => dependency(depName, action.updates, summaryOf(depName))),
+    sections: sectionsOf(action.updates, summaries),
   });
 };
 

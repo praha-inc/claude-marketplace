@@ -1,5 +1,5 @@
 /*
- * The one stylesheet the page of a run is rendered with. report.ts inlines it, and the page
+ * The one stylesheet the page of a pull request is rendered with. report.ts inlines it, and the page
  * loads nothing else, so this file is the whole visual design.
  *
  * The tokens are those of PrAha's design system, the same ones the diagrams of the
@@ -102,8 +102,7 @@ dd {
   margin: 0;
 }
 
-h1,
-h2 {
+h1 {
   text-wrap: balance;
 }
 
@@ -151,75 +150,18 @@ code {
   font-size: var(--font-size-75);
 }
 
-/* ------------------------------------------------------------- Contents */
-
-.contents {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
-}
-
-.contents h2 {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-75);
-  font-weight: 700;
-}
-
-.contents ul {
-  padding: 0;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  list-style: none;
-}
-
-.contents li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-xxs) var(--space-sm);
-  padding: var(--space-sm) var(--space-md);
-}
-
-.contents li + li {
-  border-top: 1px solid var(--color-border);
-}
-
-.contents a {
-  font-weight: 700;
-}
-
 .counts {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-xxs) var(--space-xs);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-50);
 }
 
-/* --------------------------------------------------------- Pull request */
+/* ---------------------------------------------------------- Dependencies */
 
-.pull-request {
+.dependencies {
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
-}
-
-.pull-request > header {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xxs);
-  padding-bottom: var(--space-sm);
-  border-bottom: 1px solid var(--color-border);
-}
-
-.pull-request > header h2 {
-  font-size: var(--font-size-300);
-  font-weight: 700;
-}
-
-.pull-request > header p {
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-75);
 }
 
 /* ----------------------------------------------------------- Dependency */
@@ -241,7 +183,7 @@ code {
   gap: var(--space-xxs) var(--space-sm);
 }
 
-.dependency h3 {
+.dependency h2 {
   font-size: var(--font-size-100);
   font-weight: 700;
 }
@@ -266,7 +208,7 @@ code {
   font-size: var(--font-size-100);
 }
 
-.dependency h4 {
+.dependency h3 {
   margin: 0 0 var(--space-xxs);
   color: var(--color-text-secondary);
   font-size: var(--font-size-75);
@@ -320,49 +262,6 @@ code {
 .dependency[data-impact='breaking'] code,
 .dependency[data-impact='unknown'] code {
   background: var(--color-surface);
-}
-
-/* --------------------------------------------------------------- Legend */
-
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-xs) var(--space-md);
-  padding: var(--space-sm) 0 0;
-  border-top: 1px solid var(--color-border);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-50);
-  list-style: none;
-}
-
-.legend li {
-  display: flex;
-  align-items: center;
-  gap: var(--space-xs);
-}
-
-.legend i {
-  display: block;
-  width: var(--space-md);
-  height: var(--space-sm);
-  border: var(--line-width) solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-}
-
-.legend i[data-impact='affected'] {
-  border-color: var(--color-removed);
-  background: var(--color-removed-pale);
-}
-
-.legend i[data-impact='breaking'] {
-  border-color: var(--color-changed-line);
-  background: var(--color-changed-pale);
-}
-
-.legend i[data-impact='unknown'] {
-  border-style: dashed;
-  background: var(--color-surface-gray);
 }
 
 @media (max-width: 600px) {

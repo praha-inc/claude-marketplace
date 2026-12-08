@@ -1,8 +1,9 @@
 <!--#
-  The page of a run: what the updates of each pull request change, as their review summarised
-  it. report.ts fills it in from the session, and it is the only shape that page ever has, so
-  that every pull request is described the same way. The design is assets/report.css, which
-  report.ts puts in for {{styles}}. The page loads nothing and runs nothing: keep it so.
+  The page of a pull request: what its updates change, as their review summarised it.
+  report.ts fills it in from the session, once for each pull request, and it is the only shape
+  such a page ever has, so that every pull request is described the same way. The design is
+  assets/report.css, which report.ts puts in for {{styles}}. The page loads nothing and runs
+  nothing: keep it so.
 
   {{name}}                                   A value. report.ts escapes it, except where it wrote the
                                              HTML itself: the styles, and the text of a summary, in
@@ -13,9 +14,8 @@
 
   A name that report.ts does not give is an error, and so is a block that is not closed.
 
-  The page                title, repository, baseRef, prepared, styles, pullRequests, legend
-  A pull request          anchor, title, kind, branch, number, counts, dependencies
-  A count, a legend entry impact, label, count
+  The page                title, repository, number, branch, baseRef, kind, prepared, styles, counts, dependencies
+  A count                 impact, label, count
   A dependency            name, impact, label, versions, types, headline, changes, places, files, sourceUrl
   A change, a place       text
 #-->
@@ -36,41 +36,25 @@
 <main class="report">
   <header>
     <h1>{{title}}</h1>
-    <p>{{repository}}, into <code>{{baseRef}}</code>. Prepared {{prepared}}.</p>
+    <p>{{repository}}<!-- if number --> {{number}}<!-- end if number -->: <code>{{branch}}</code> into <code>{{baseRef}}</code>. {{kind}}. Prepared {{prepared}}.</p>
+    <p class="counts">
+      <!-- each counts --><span class="badge" data-impact="{{impact}}">{{count}} × {{label}}</span><!-- end each counts -->
+    </p>
     <p class="notice">Summarised by Claude from the release notes of each dependency, and not checked by anyone. Read the notes of a dependency before relying on what is said about it here.</p>
   </header>
 
-  <nav class="contents">
-    <h2>Pull requests of this run</h2>
-    <ul>
-      <!-- each pullRequests -->
-      <li>
-        <a href="#{{anchor}}">{{title}}</a>
-        <span class="counts">
-          <!-- each counts --><span class="badge" data-impact="{{impact}}">{{count}} × {{label}}</span><!-- end each counts -->
-        </span>
-      </li>
-      <!-- end each pullRequests -->
-    </ul>
-  </nav>
-
-  <!-- each pullRequests -->
-  <section class="pull-request" id="{{anchor}}">
-    <header>
-      <h2>{{title}}</h2>
-      <p>{{kind}}<!-- if number --> · {{number}}<!-- end if number --> · <code>{{branch}}</code></p>
-    </header>
+  <section class="dependencies">
     <!-- each dependencies -->
     <article class="dependency" data-impact="{{impact}}">
       <header>
-        <h3>{{name}}</h3>
+        <h2>{{name}}</h2>
         <span class="versions">{{versions}}</span>
         <span class="badge">{{label}}</span>
       </header>
       <p class="headline">{{headline}}</p>
       <!-- if places -->
       <div>
-        <h4>In this repository</h4>
+        <h3>In this repository</h3>
         <ul>
           <!-- each places --><li>{{text}}</li><!-- end each places -->
         </ul>
@@ -78,7 +62,7 @@
       <!-- end if places -->
       <!-- if changes -->
       <div>
-        <h4>What changed</h4>
+        <h3>What changed</h3>
         <ul>
           <!-- each changes --><li>{{text}}</li><!-- end each changes -->
         </ul>
@@ -88,11 +72,6 @@
     </article>
     <!-- end each dependencies -->
   </section>
-  <!-- end each pullRequests -->
-
-  <ul class="legend">
-    <!-- each legend --><li><i data-impact="{{impact}}"></i>{{label}}</li><!-- end each legend -->
-  </ul>
 </main>
 </body>
 </html>

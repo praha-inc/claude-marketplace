@@ -162,13 +162,95 @@ jobs:
           name: dependency-updater
           path: ${{ runner.temp }}/dependency-updater
 
+  # Which pull requests of the session get a page that says what their updates change.
+  pages:
+    name: Pages
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      actions: ${{ steps.list.outputs.actions }}
+    steps:
+      # The script that writes the page. Pin `ref` to the same commit as above.
+      - name: Checkout the plugin
+        uses: actions/checkout@v6
+        with:
+          repository: praha-inc/claude-marketplace
+          sparse-checkout: plugins/dependency-updater
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Download the session
+        uses: actions/download-artifact@v4
+        with:
+          name: dependency-updater
+          path: ${{ runner.temp }}/dependency-updater
+
+      - name: List the pages
+        id: list
+        run: node plugins/dependency-updater/scripts/report.ts "${RUNNER_TEMP}/dependency-updater" --list
+
+  # A job for each page: an artifact that opens in the browser holds a single file.
+  page:
+    name: Page
+    needs: pages
+    if: ${{ needs.pages.outputs.actions != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        action: ${{ fromJSON(needs.pages.outputs.actions) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # The script that writes the page. Pin `ref` to the same commit as above.
+      - name: Checkout the plugin
+        uses: actions/checkout@v6
+        with:
+          repository: praha-inc/claude-marketplace
+          sparse-checkout: plugins/dependency-updater
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Download the session
+        uses: actions/download-artifact@v4
+        with:
+          name: dependency-updater
+          path: ${{ runner.temp }}/dependency-updater
+
+      - name: Write the page
+        id: page
+        env:
+          ACTION: ${{ matrix.action }}
+        run: node plugins/dependency-updater/scripts/report.ts "${RUNNER_TEMP}/dependency-updater" --action "${ACTION}" --output "${RUNNER_TEMP}/pages"
+
+      - name: Upload the page
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.page.outputs.file }}
+          archive: false
+          overwrite: true
+
   publish:
     name: Publish
-    needs: prepare
+    needs: [prepare, pages, page]
+    # Also when no page was written, or when writing one failed: the pull requests are then opened without a link.
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+      # To list the artifacts of the run, which the pages are.
+      actions: read
     steps:
       - name: Create a token of the GitHub App
         id: app-token
@@ -202,30 +284,22 @@ jobs:
           name: dependency-updater
           path: ${{ runner.temp }}/dependency-updater
 
-      # The page that says what each update changes, which the pull requests link to.
-      - name: Write the page of the updates
-        id: report
-        run: node .claude-marketplace/plugins/dependency-updater/scripts/report.ts "${RUNNER_TEMP}/dependency-updater" --output "${RUNNER_TEMP}/report/dependency-updates.html"
-
-      - name: Upload the page of the updates
-        id: upload-report
-        if: ${{ steps.report.outputs.written == 'true' }}
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ runner.temp }}/report/dependency-updates.html
-          archive: false
-          overwrite: true
+      # The pages the jobs above uploaded, which publish.ts links each pull request to.
+      - name: List the artifacts of the run
+        if: ${{ needs.page.result == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --paginate --slurp > "${RUNNER_TEMP}/artifacts.json"
 
       - name: Publish
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-          REPORT_URL: ${{ steps.upload-report.outputs.artifact-url }}
         run: |
           id="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
           git config user.name "${APP_SLUG}[bot]"
           git config user.email "${id}+${APP_SLUG}[bot]@users.noreply.github.com"
-          node .claude-marketplace/plugins/dependency-updater/scripts/publish.ts "${RUNNER_TEMP}/dependency-updater" --report "${REPORT_URL}"
+          node .claude-marketplace/plugins/dependency-updater/scripts/publish.ts "${RUNNER_TEMP}/dependency-updater" --reports "${RUNNER_TEMP}/artifacts.json"
 ```
 
 - `claude_code_oauth_token` can be used in place of `anthropic_api_key`.
@@ -238,7 +312,8 @@ jobs:
 - `--disallowedTools "Read(//proc/**)"` keeps Claude from reading the environment of a process, which is where the tokens of the step are: see [What the review reads](#what-the-review-reads).
 - Renovate looks up releases on github.com with the token of the job (`GH_TOKEN`), which it needs for GitHub Actions and for presets it loads from a repository, and the release notes for the review are read with the same token. For a private registry, pass Renovate its credentials through the environment, for example `RENOVATE_HOST_RULES`.
 - Both checkouts fetch the whole history, because the commits are built on the commit the session began on.
-- The two steps before the last one publish the page of [What an update changes](#what-an-update-changes), and `--report` has each pull request link to it. `archive: false` is what lets the link open the page in the browser instead of downloading an archive. It needs `actions/upload-artifact` v7 or later, takes one file, and names the artifact after it. Leave the two steps and the option out, and the pull requests carry their one line for each update and no link.
+- The jobs `pages` and `page` publish the pages of [What an update changes](#what-an-update-changes): one for each pull request, with its updates and no others. `archive: false` is what lets a link open a page in the browser instead of downloading an archive. It needs `actions/upload-artifact` v7 or later, takes one file, and names the artifact after it, which is why each page has a job of its own: `pages` lists them, and the matrix of `page` writes and uploads one each. The publish job then lists the artifacts of the run with the token of GitHub Actions, for which it needs `actions: read`, and `--reports` has each pull request link to the artifact that carries the name of its page. Leave the two jobs, the step and the option out, and set `needs` of the publish job back to `prepare` without its `if`, and the pull requests carry their one line for each update and no link.
+- The pages are written in jobs of their own and not in the prepare job, so that a page is what the template of the plugin makes of the session, whatever happened where Claude ran. The publish job runs when a page could not be written, too: a pull request is not kept back for its page.
 
 #### Fixing
 
@@ -336,14 +411,19 @@ jobs:
           name: dependency-updater
           path: ${{ runner.temp }}/dependency-updater
 
+  # The jobs `pages` and `page` of the workflow above, the first only when there is a session:
+  #   pages:
+  #     if: needs.prepare.outputs.decision == 'proceed'
+
   publish:
     name: Publish
-    needs: prepare
-    if: needs.prepare.outputs.decision == 'proceed'
+    needs: [prepare, pages, page]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.decision == 'proceed' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     steps:
       # The same steps as in the workflow above, up to and including "Publish", except that
       # the step has an id for the next one to read, and publish.ts is told which pull request
@@ -351,7 +431,7 @@ jobs:
       #   id: publish
       #   env:
       #     HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-      #   run: node .../publish.ts "${RUNNER_TEMP}/dependency-updater" --pull-request "${HEAD_BRANCH}" --report "${REPORT_URL}"
+      #   run: node .../publish.ts "${RUNNER_TEMP}/dependency-updater" --pull-request "${HEAD_BRANCH}" --reports "${RUNNER_TEMP}/artifacts.json"
       # Add --no-automerge to have every fix wait for a person.
 
       # Rebuilds the group without the dependencies that were just isolated. A fix that took
@@ -449,7 +529,7 @@ Only updates that are new to a group are reviewed, so the first run looks at all
 A group can hold dozens of updates, and its table says where each one goes and not what it brings. So the review writes a summary of every update it looks at, from the release notes between the two versions and from what it found in your repository:
 
 - **In the description of the pull request**, one line for each dependency: what the update brings, as it bears on your repository. The ones that need your attention come first.
-- **On a page of its own**, the rest: the changes between the two versions, those that break code first, and for an update your code has to follow, each place in your repository with what has to change there. One page holds every pull request of a run.
+- **On a page of the pull request**, the rest: the changes between the two versions, those that break code first, and for an update your code has to follow, each place in your repository with what has to change there. Each pull request has a page of its own, with its updates and no others.
 
 Each update is marked with one of four words, which say how its changes bear on your repository:
 
@@ -460,7 +540,7 @@ Each update is marked with one of four words, which say how its changes bear on 
 | No breaking change | The notes name none. |
 | No release notes read | There were no notes, or the update was not looked at in a run that wrote summaries. |
 
-The page is a file that `report.ts` writes from the session, and a workflow uploads it as an artifact that is not put into an archive, which GitHub opens in the browser from a link. The steps are in [Updating](#updating), in the publish job. The link is in the description, under the lines. It opens the page in the same tab, for anyone who can read the repository and is signed in, and for as long as GitHub keeps the artifacts of the run: 90 days unless your repository says otherwise. After that the lines in the description are what is left. Run the skill by hand, and there is no page: the description has its lines, and no link. The workflow that fixes writes a page as well, for a dependency it takes out of its group, which keeps the summary it had there.
+The page is a file that `report.ts` writes from the session, and a workflow uploads it as an artifact that is not put into an archive, which GitHub opens in the browser from a link. The jobs are in [Updating](#updating): `pages` and `page`. The link is in the description, under the lines. It opens the page in the same tab, for anyone who can read the repository and is signed in, and for as long as GitHub keeps the artifacts of the run: 90 days unless your repository says otherwise. After that the lines in the description are what is left. A pull request that is rebuilt gets a new page and a new link, and one that a run leaves as it is keeps the link it has. Run the skill by hand, and there is no page: the description has its lines, and no link. The workflow that fixes writes a page as well, for a dependency it takes out of its group, which keeps the summary it had there.
 
 The page always has the same shape. It is the template `templates/report.html`, drawn with the stylesheet `assets/report.css`, and the script fills in what the template names and nothing else. Edit the two to change what the page shows or how it looks. The design follows PrAha's design system, with the tokens and the rules of the diagrams of the [diagram-writer](../diagram-writer) plugin: flat, on white, and with colour only where there is something for you to look at, which is always said in words as well.
 
@@ -468,7 +548,7 @@ A summary is a reading of text that others wrote, so it is handled as text and n
 
 - The `reviewer` agent writes it, and has no tool to change anything. Claude copies it into a file, and `review.ts` takes from that file only what a summary is: a dependency of the group, one of the four marks, and sentences up to a length.
 - In a description, a summary links nothing, mentions nobody and refers to no issue, whatever it says: what GitHub would turn into a link is taken apart. It cannot write one of this plugin's markers either.
-- The page is written in the publish job, from the template, with every text escaped. It loads nothing and runs nothing, and says so to the browser with a content security policy, so it is safe to open whatever the release notes of a dependency said.
+- The page is written in a job of its own, after the one Claude ran in, from the template, with every text escaped. It loads nothing and runs nothing, and says so to the browser with a content security policy, so it is safe to open whatever the release notes of a dependency said.
 - Nothing is decided from a summary. What is held back, and what may merge on its own, is decided as before.
 
 What it cannot be is checked: a summary says what the notes say, as the agent read them, and the notes can be wrong or written to mislead. The description and the page say so. Read the notes of a dependency before you rely on a line about it.
@@ -546,7 +626,7 @@ The publish job holds the token that can push, so it decides from the commits th
 - A file under `.github/` is only changed in the versions its updates move, for the reason [above](#files-under-github): on each changed line, what differs is a version one of the updates of that file moves away from, replaced by one that update moves to. That a line only differs in something that looks like a version is not enough, because an address or a condition can be written with a number in it. An action is only moved to a commit that a tag or a branch of its repository points to, a commit named anywhere else is refused, and a line does not lose the commit or the digest it is pinned to.
 - The updates a session that fixes goes by are the ones of the pull request it is about, as GitHub has them, and what it opens is for those updates, on a branch named for its dependency the way this plugin names them, with labels it has. The updates of a session that updates are its own word: they stand in the description of the pull request, for you to read. So is whether the Renovate configuration lets a group merge on its own: the publish job reads what the commit of a group changes, and not the configuration.
 - What a session is, and which pull request a fix is about, is what the workflow says and not what the session says: the workflow that fixes passes `--pull-request`, without which only a session that updates is accepted. A session that was prepared next to the code of a dependency can therefore not pass for one that only changed versions, and cannot name another group than the one that failed. A branch is looked up among the open pull requests into the base branch, and a session that fixes can only open isolated pull requests and act on the pull request it is about: it cannot close, rebuild or push to another one.
-- The page of the updates is not taken from the prepare job. `report.ts` writes it in the publish job, from the template of this plugin, and `--report` only takes the address of an artifact of a workflow run of this repository. The summaries themselves are the session's word, like the updates: they are shown, as text, and nothing is decided from them.
+- The page of a pull request is not taken from the prepare job. `report.ts` writes it in a job of its own, from the template of this plugin, and uploads it under the name of its file, replacing an artifact of that name. `publish.ts` takes from the list of the artifacts only the number of the run and of the artifact with that name, makes the address for this repository itself, and is given the list only when every page was written. The summaries themselves are the session's word, like the updates: they are shown, as text, and nothing is decided from them.
 - The base branch is the default branch, or the one you pass to `publish.ts` with `--base`. A pull request into another branch is not touched by a run for this one, also when the same account opened it. `plan.ts` and `fetch-state.ts` take the same option, and a session for another branch than the one `publish.ts` publishes to is refused. A branch is only replaced when this plugin pushed what is on it, and it is built on the commit the session began on, which is refused when the files under `.github/` of the base branch have changed since.
 
 #### Whose pull requests

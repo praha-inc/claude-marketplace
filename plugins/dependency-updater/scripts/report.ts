@@ -1,35 +1,43 @@
 /**
- * Writes the page of a session: what the updates of each pull request change, as their
- * review summarised it. A workflow uploads the page as an artifact that is not put into an
- * archive, and hands the address of that artifact to publish.ts, which links it from the
- * description of each pull request. A description holds one line for each dependency, and
- * the page holds the rest.
+ * Writes the page of a pull request: what its updates change, as their review summarised
+ * it. The description of the pull request holds one line for each dependency, and the page
+ * holds the rest. Each pull request of a session has a page of its own, with its updates
+ * and no others.
  *
- * Usage: node report.ts <session directory> --output <file>
+ * Usage: node report.ts <session directory> --list
+ *        node report.ts <session directory> --action <id> --output <directory>
+ *
+ * - `--list` names the actions of the session that have a page: the ones that open a pull
+ *   request with a summary of its updates. In a workflow, the step gets the output
+ *   `actions`, their ids as a JSON list, which is what the matrix of the job that writes the
+ *   pages runs over. An artifact that is not put into an archive holds one file, so each
+ *   page is uploaded by a job of its own.
+ * - `--action` writes the page of one of them into the directory, as
+ *   `dependency-updates-<id>.html`. In a workflow, the step gets the output `file`, the path
+ *   of the page. The artifact takes the name of the file, and publish.ts finds the page of
+ *   an action by that name among the artifacts of the run (`--reports`), and links it from
+ *   the description of the pull request.
  *
  * It reads the session and nothing else, and needs no token. The page is the template
  * `templates/report.html` with the stylesheet `assets/report.css`, filled in here: whoever
  * prepared the session decides what a summary says, and never what the page is. An action
- * that is not what publish.ts opens a pull request from is left out, every value of the
+ * that is not what publish.ts opens a pull request from has no page, every value of the
  * session is written as text, and the page allows itself neither scripts nor requests, so
- * it can be opened whatever the release notes of a dependency said.
- *
- * The file is written only when a pull request of the session has a summary to show. In a
- * workflow, the step gets the output `written`: `true` when there is a file to upload, and
- * `false` otherwise.
+ * it can be opened whatever the release notes of a dependency said. Run it in a job that
+ * the session was not prepared in.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { describeChange, errorMessage, isUpdate, readSession, setOutput, slug } from './shared.ts';
+import { describeChange, errorMessage, isUpdate, readSession, reportName, setOutput } from './shared.ts';
 import { boundSummaries, dependencyNames, IMPACT_LABELS, IMPACTS, toHtml } from './summaries.ts';
 import { fill, html } from './template.ts';
 
 import type { Impact, OpenAction, Session, Summary, Update } from './shared.ts';
 import type { Values } from './template.ts';
 
-const USAGE = 'Usage: node report.ts <session directory> --output <file>';
+const USAGE = 'Usage: node report.ts <session directory> --list\n       node report.ts <session directory> --action <id> --output <directory>';
 
 const ROOT = path.join(import.meta.dirname, '..');
 
@@ -107,40 +115,33 @@ const countsOf = (impacts: Impact[]): Values[] => {
     .map(({ impact, count }) => ({ impact, label: IMPACT_LABELS[impact], count: String(count) }));
 };
 
-const page = (session: Session, entries: { action: OpenAction; summaries: Summary[] }[], prepared: Date): string => {
-  const impacts: Impact[] = [];
-  const pullRequests = entries.map(({ action, summaries }, index): Values => {
-    const names = dependencyNames(action.updates, summaries);
-    const own = names.map((depName) => summaries.find((summary) => summary.depName === depName)?.impact ?? 'unknown');
-    impacts.push(...own);
-    return {
-      // Its place in the page, which the name of the branch alone may not tell apart.
-      anchor: `pull-request-${index + 1}-${slug(action.branch)}`,
-      title: action.title,
-      kind: kindOf(action),
-      branch: action.branch,
-      number: typeof action.pullRequest === 'number' ? `#${action.pullRequest}` : '',
-      counts: countsOf(own),
-      dependencies: names.map((depName) => dependency(depName, action.updates, summaries.find((summary) => summary.depName === depName))),
-    };
-  });
+const page = (session: Session, action: OpenAction, summaries: Summary[], prepared: Date): string => {
+  const names = dependencyNames(action.updates, summaries);
+  const summaryOf = (depName: string): Summary | undefined => summaries.find((summary) => summary.depName === depName);
   return fill(readFileSync(path.join(ROOT, 'templates', 'report.html'), 'utf8'), {
-    title: 'Dependency updates',
+    title: action.title,
     repository: session.repository,
+    number: typeof action.pullRequest === 'number' ? `#${action.pullRequest}` : '',
+    branch: action.branch,
     baseRef: session.baseRef,
+    kind: kindOf(action),
     prepared: `${prepared.toISOString().slice(0, 16).replace('T', ' ')} UTC`,
     // The one value that is not text: the stylesheet of this plugin.
     styles: html(readFileSync(path.join(ROOT, 'assets', 'report.css'), 'utf8')),
-    pullRequests,
-    legend: countsOf(impacts).map(({ impact, label }) => ({ impact: impact as string, label: label as string })),
+    counts: countsOf(names.map((depName) => summaryOf(depName)?.impact ?? 'unknown')),
+    dependencies: names.map((depName) => dependency(depName, action.updates, summaryOf(depName))),
   });
 };
 
 const main = (): number => {
   try {
-    const { values, positionals } = parseArgs({ options: { output: { type: 'string' } }, allowPositionals: true });
+    const { values, positionals } = parseArgs({
+      options: { list: { type: 'boolean', default: false }, action: { type: 'string' }, output: { type: 'string' } },
+      allowPositionals: true,
+    });
     const [target] = positionals;
-    if (target === undefined || 1 < positionals.length || values.output === undefined || values.output === '') {
+    const one = values.action !== undefined && values.action !== '' && values.output !== undefined && values.output !== '';
+    if (target === undefined || 1 < positionals.length || values.list === one || (values.list && (values.action !== undefined || values.output !== undefined))) {
       throw new Error(USAGE);
     }
     const session = readSession(path.resolve(target));
@@ -148,16 +149,22 @@ const main = (): number => {
       throw new TypeError('The session names no repository, no base branch or no actions.');
     }
     const entries = shown(session);
-    if (entries.length === 0) {
-      setOutput('written', 'false');
-      process.stdout.write(`${JSON.stringify({ report: null, reason: 'No pull request of the session has a summary of its updates.' }, null, 2)}\n`);
+    if (values.list) {
+      setOutput('actions', JSON.stringify(entries.map(({ action }) => action.id)));
+      process.stdout.write(`${JSON.stringify({ pages: entries.map(({ action }) => ({ action: action.id, pullRequest: action.title, file: reportName(action.id) })) }, null, 2)}\n`);
       return 0;
     }
-    const file = path.resolve(values.output);
-    mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, page(session, entries, new Date()));
-    setOutput('written', 'true');
-    process.stdout.write(`${JSON.stringify({ report: file, pullRequests: entries.map(({ action }) => action.title) }, null, 2)}\n`);
+    const entry = entries.find(({ action }) => action.id === values.action);
+    if (entry === undefined) {
+      throw new Error(`The session has no page for the action "${values.action}": it is not one that opens a pull request with a summary of its updates. Run this with --list for the ones that are.`);
+    }
+    const directory = path.resolve(values.output as string);
+    // The name is made of the id of the action, which the session is only read with as `a` and a number.
+    const file = path.join(directory, reportName(entry.action.id));
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(file, page(session, entry.action, entry.summaries, new Date()));
+    setOutput('file', file);
+    process.stdout.write(`${JSON.stringify({ report: file, pullRequest: entry.action.title }, null, 2)}\n`);
     return 0;
   } catch (error) {
     process.stderr.write(`${errorMessage(error)}\n`);

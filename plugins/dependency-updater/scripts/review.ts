@@ -28,7 +28,7 @@
  * it has the `depName`, the `impact` (`affected`, `breaking`, `none` or `unknown`), a
  * `headline` of one sentence, and optionally `changes` and `places`, each a list of
  * sentences. A summary is shown with its update, in the description of the pull request and
- * on the page of the run, and decides nothing. A file that cannot be read as that is
+ * on the page of the pull request, and decides nothing. A file that cannot be read as that is
  * refused, with what is wrong in it. An update without a summary is shown without one.
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';

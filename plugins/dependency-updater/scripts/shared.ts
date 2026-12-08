@@ -39,7 +39,7 @@ export type Impact = 'affected' | 'breaking' | 'none' | 'unknown';
 
 /**
  * What an update of a dependency changes, for the person who reads its pull request: a line
- * for the description, and the points and places the page of the run shows.
+ * for the description, and the points and places the page of the pull request shows.
  *
  * The text comes from a reading of release notes, which people outside the repository wrote.
  * It is shown and never acted on, and summaries.ts decides how it is written into Markdown
@@ -460,6 +460,13 @@ export const describeChange = (update: Update, mark: (version: string) => string
     ? `${mark(update.currentValue ?? '')} pinned to ${mark(short(update.newDigest))}`
     : `${mark(short(update.currentDigest))} → ${mark(short(update.newDigest))}`;
 };
+
+/**
+ * The name of the file the page of an action is written to, by report.ts. A workflow uploads
+ * the file as an artifact, which takes that name, and publish.ts finds the page of an action
+ * by it among the artifacts of the run.
+ */
+export const reportName = (id: string): string => `dependency-updates-${id}.html`;
 
 /** Text as HTML shows it: with the characters that would be read as markup written out. */
 export const escapeHtml = (text: string): string => {

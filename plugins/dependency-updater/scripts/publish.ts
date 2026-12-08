@@ -4,7 +4,7 @@
  * changes anything on GitHub, and it runs no code of the repository or of its dependencies,
  * so it can run in a job of its own that holds the token to write with.
  *
- * Usage: node publish.ts <session directory> [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>] [--report <address>]
+ * Usage: node publish.ts <session directory> [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>] [--reports <file>]
  *
  * - `--pull-request` names the pull request whose failed checks a `fix` session deals with.
  *   It is required for a `fix` session, and a session of the other kind is refused with it.
@@ -12,10 +12,13 @@
  *   would be done. Nothing is pushed and nothing on GitHub is changed.
  * - `--no-automerge` keeps every pull request of the session from merging on its own.
  * - `--base` names the base branch, when it is not the default branch of the repository.
- * - `--report` is the address of the artifact a workflow uploaded the page of report.ts as.
- *   Each pull request with a summary of its updates links to it. Only an artifact of a
- *   workflow run of this repository is taken, and an empty value is the same as none, so
- *   that a workflow can pass on the output of a step that did not run.
+ * - `--reports` is a file with the artifacts of the workflow run, as GitHub lists them
+ *   (`gh api repos/<owner>/<name>/actions/runs/<run>/artifacts`). A workflow uploads the page
+ *   report.ts writes for a pull request as an artifact that carries the name of the file,
+ *   and a pull request with a summary of its updates links to the artifact of that name.
+ *   Nothing but the numbers of the run and of the artifact is taken from the file: the
+ *   address is that of this repository. A file that is not there is the same as none, so
+ *   that a workflow can leave the step that writes it out when no page was uploaded.
  *
  * In a workflow, the step gets the output `update-needed`: `true` when a `fix` session took
  * a dependency out of its group, which the `update` skill then has to rebuild without it,
@@ -52,11 +55,13 @@ import {
   git,
   gitRaw,
   isOpenedBy,
+  isRecord,
   isUpdate,
   namedPullRequests,
   notesOf,
   PUBLISHED_FILE_NAME,
   readSession,
+  reportName,
   run,
   setOutput,
   slug,
@@ -145,8 +150,8 @@ type Context = {
   automerge: boolean;
   /** The account the token acts as, which opens the pull requests of this plugin. */
   publisher: string;
-  /** The address of the page that shows what the updates of this session change, or null when there is none. */
-  report: string | null;
+  /** The address of the page of each pull request that has one, by the name report.ts gives the file of its action. */
+  reports: Map<string, string>;
 };
 
 const PULL_REQUEST_FIELDS = 'id,number,url,state,title,body,author,headRefName,headRefOid,baseRefName,isCrossRepository,autoMergeRequest';
@@ -663,7 +668,7 @@ const open = (context: Context, action: OpenAction): Outcome => {
   const summaries = boundSummaries(action.summaries, updates);
   const describe = (kept: Summary[]): string => {
     const whole: Marker = { ...marker, ...(kept.length === 0 ? {} : { summaries: kept }) };
-    return withMarker(renderBody(whole, notes, summaryBlock(updates, summaries, context.report)), whole);
+    return withMarker(renderBody(whole, notes, summaryBlock(updates, summaries, context.reports.get(reportName(action.id)) ?? null)), whole);
   };
   const body = describe(fittingSummaries(summaries, describe));
   let pullRequest: PullRequest;
@@ -908,6 +913,49 @@ const reportIsolation = (context: Context, outcomes: Outcome[]): void => {
   ].join('\n\n'));
 };
 
+/**
+ * The addresses of the artifacts of a workflow run, by their names, from the file a
+ * workflow wrote GitHub's list of them to. The list comes in one page or in several.
+ *
+ * An address is written into descriptions as the place to read about the updates, so it is
+ * not taken from the file: it is made here, for this repository, from the two numbers.
+ */
+const reportsOf = (file: string | undefined, repositoryUrl: string): Map<string, string> => {
+  const reports = new Map<string, string>();
+  if (file === undefined || file === '') {
+    return reports;
+  }
+  if (!existsSync(file)) {
+    process.stderr.write(`There is no file ${file}, so no pull request links to a page of its updates.\n`);
+    return reports;
+  }
+  let listed: unknown;
+  try {
+    listed = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    throw new Error(`--reports takes the artifacts of the workflow run as GitHub lists them, and ${file} is not JSON.`);
+  }
+  const isNumber = (value: unknown): value is number => Number.isSafeInteger(value) && 0 < (value as number);
+  const newest = new Map<string, number>();
+  for (const part of Array.isArray(listed) ? listed : [listed]) {
+    if (!isRecord(part) || !Array.isArray(part['artifacts'])) {
+      throw new Error(`--reports takes the artifacts of the workflow run as GitHub lists them, and ${file} holds no list under "artifacts".`);
+    }
+    for (const artifact of part['artifacts']) {
+      const workflowRun = isRecord(artifact) ? artifact['workflow_run'] : null;
+      if (!isRecord(artifact) || typeof artifact['name'] !== 'string' || !isNumber(artifact['id']) || !isRecord(workflowRun) || !isNumber(workflowRun['id'])) {
+        throw new Error(`--reports takes the artifacts of the workflow run as GitHub lists them, and an entry of ${file} lacks its name, its id or the id of its run.`);
+      }
+      // Of two with one name, the later one: a job that ran again uploaded its page again.
+      if (artifact['expired'] !== true && (newest.get(artifact['name']) ?? 0) < artifact['id']) {
+        newest.set(artifact['name'], artifact['id']);
+        reports.set(artifact['name'], `${repositoryUrl}/actions/runs/${workflowRun['id']}/artifacts/${artifact['id']}`);
+      }
+    }
+  }
+  return reports;
+};
+
 const main = (): number => {
   const { values, positionals } = parseArgs({
     options: {
@@ -915,7 +963,7 @@ const main = (): number => {
       'no-automerge': { type: 'boolean', default: false },
       'base': { type: 'string' },
       'pull-request': { type: 'string' },
-      'report': { type: 'string' },
+      'reports': { type: 'string' },
     },
     allowPositionals: true,
   });
@@ -923,7 +971,7 @@ const main = (): number => {
 
   try {
     if (target === undefined) {
-      throw new Error('Usage: node publish.ts <session directory> [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>] [--report <address>]');
+      throw new Error('Usage: node publish.ts <session directory> [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>] [--reports <file>]');
     }
     const directory = path.resolve(target);
     const session = readSession(directory);
@@ -932,12 +980,7 @@ const main = (): number => {
     if (repository.name !== session.repository) {
       throw new Error(`The session is of ${session.repository}, but this directory is a clone of ${repository.name}.`);
     }
-    // Not any address: it is written into descriptions as the place to read about the updates.
-    const report = values.report === undefined || values.report === '' ? null : values.report;
-    // The names of an owner and of a repository are the same in any case.
-    if (report !== null && !(report.toLowerCase().startsWith(`${repository.url.toLowerCase()}/actions/runs/`) && /^\/actions\/runs\/\d+\/artifacts\/\d+$/.test(report.slice(repository.url.length)))) {
-      throw new Error(`--report takes the address of an artifact of a workflow run of this repository, such as ${repository.url}/actions/runs/1/artifacts/2, and "${report}" is not one.`);
-    }
+    const reports = reportsOf(values.reports, repository.url);
     if (run('git', ['config', 'user.name']).stdout.trim() === '' || run('git', ['config', 'user.email']).stdout.trim() === '') {
       throw new Error('git has no user.name or user.email to commit with. Set both, for example to the identity of the GitHub App that pushes.');
     }
@@ -993,7 +1036,7 @@ const main = (): number => {
       automerge: !values['no-automerge'],
       about,
       publisher,
-      report,
+      reports,
     };
     if (run('git', ['cat-file', '-e', `${session.baseSha}^{commit}`]).status !== 0) {
       throw new Error(`The commit ${session.baseSha} the session began on is not in this clone. Fetch the whole history of ${session.baseRef}.`);

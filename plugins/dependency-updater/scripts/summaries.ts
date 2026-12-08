@@ -228,7 +228,7 @@ export const targetNames = (updates: Update[], depName: string): string => {
 
 /**
  * The part of a description that summarises its updates: a line for each dependency, and
- * the link to the page of the run when there is one. Nothing when no update is summarised.
+ * the link to the page of the pull request when there is one. Nothing when no update is summarised.
  */
 export const summaryBlock = (updates: Update[], summaries: Summary[], report: string | null): string => {
   if (summaries.length === 0) {

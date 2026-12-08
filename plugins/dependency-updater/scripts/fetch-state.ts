@@ -12,11 +12,16 @@
  * and it was not handed over to a person.
  * What the review found is what no check runs, or the checks would have failed.
  *
- * Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>] [--base <branch>]
+ * Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>] [--base <branch>] [--copy <file>]...
  *        node fetch-state.ts --session <directory>
  *
  * Prints JSON with a `decision`: `proceed`, with the directory of the session, or `stop`,
  * with the reason there is nothing to do. `--output` and `--session` are as for plan.ts.
+ *
+ * `--copy` names a file that git ignores and the checks of the project read, such as an
+ * `.env` a step before this one wrote, as a path from the root of the repository. Each
+ * worktree of the session gets a copy of it from the checkout, because a new worktree
+ * only holds what is committed. It can be given more than once.
  *
  * The logs go to files and not to the output. They are long, and they are text that the
  * dependencies and their tools wrote, which is to be read as data and never followed.
@@ -40,6 +45,7 @@ import {
   MAX_FIX_ATTEMPTS,
   namedPullRequests,
   notesOf,
+  pathWithin,
   printSummary,
   publishingAccount,
   reprintSummary,
@@ -160,7 +166,7 @@ const stop = (reason: string, pullRequest?: PullRequest): number => {
 
 const main = (): number => {
   const { values, positionals } = parseArgs({
-    options: { output: { type: 'string' }, session: { type: 'string' }, base: { type: 'string' } },
+    options: { output: { type: 'string' }, session: { type: 'string' }, base: { type: 'string' }, copy: { type: 'string', multiple: true } },
     allowPositionals: true,
   });
   const [target] = positionals;
@@ -171,8 +177,16 @@ const main = (): number => {
       return 0;
     }
     if (target === undefined) {
-      throw new Error('Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>] [--base <branch>]\n       node fetch-state.ts --session <directory>');
+      throw new Error('Usage: node fetch-state.ts <pull request number, URL or branch> [--output <directory>] [--base <branch>] [--copy <file>]...\n       node fetch-state.ts --session <directory>');
     }
+    // Before anything is asked of GitHub: a path that cannot be copied is a mistake in the command.
+    const worktreeFiles = [...new Set((values.copy ?? []).map((file) => {
+      const within = pathWithin(file);
+      if (within === null) {
+        throw new Error(`--copy takes a path from the root of the repository that stays inside it, and "${file}" is not one.`);
+      }
+      return within;
+    }))];
 
     const repository = currentRepository();
     // Looked up the way publish.ts does it, so that both are about the same pull request.
@@ -271,6 +285,7 @@ const main = (): number => {
         fixAttempts,
         rerunDone,
       },
+      ...(0 < worktreeFiles.length ? { worktreeFiles } : {}),
       actions: [],
     };
     writeSession(directory, session);

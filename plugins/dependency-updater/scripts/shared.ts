@@ -8,7 +8,7 @@
  * markers in its comments.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
@@ -202,6 +202,12 @@ export type Session = {
   baseline: string[];
   /** The pull request a `fix` session is about. */
   pullRequest: SessionPullRequest | null;
+  /**
+   * For a `fix` session: files that git ignores and the checkout has, as paths from the root
+   * of the repository, which each worktree of the session gets a copy of. A new worktree
+   * holds what is committed and nothing else, and what the project runs may read more.
+   */
+  worktreeFiles?: string[];
   actions: Action[];
 };
 
@@ -757,13 +763,116 @@ const checkOutSubmodules = (checkout: string, worktree: string): string[] => {
 };
 
 /**
- * Creates a worktree at a commit, with the submodules the checkout has, for the code of the
- * project to be run in. Returns the paths of the submodules that are left empty although
- * the checkout has them.
+ * A path from the root of a repository, written the one way there is, or null when it is
+ * not a path that stays inside the repository: an empty one, an absolute one, or one that
+ * leads out of it.
  */
-export const addWorktree = (worktree: string, start: string): string[] => {
+export const pathWithin = (file: string): string | null => {
+  if (file === '' || file.includes('\0') || path.isAbsolute(file)) {
+    return null;
+  }
+  const normal = path.normalize(file);
+  return normal === '.' || normal === '..' || normal.startsWith(`..${path.sep}`) ? null : normal;
+};
+
+/** Whether a directory is another one or lies inside it. Both are given as they are once every link is followed. */
+const isInside = (parent: string, child: string): boolean => {
+  const relative = path.relative(parent, child);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+};
+
+/**
+ * Copies a file the checkout has to the same place in a worktree, and returns why when it
+ * does not. Only a file that git ignores in the worktree is copied: any other would count
+ * as a change of the worktree and end up in the patch of a pull request, and one the commit
+ * holds is there already. The session names the file, and whoever prepares the session can
+ * write to it, so nothing is read from outside the checkout or written outside the worktree.
+ * The file is a path from the root of the repository, as `pathWithin` writes it.
+ */
+const copyIgnoredFile = (checkout: string, worktree: string, file: string): string | null => {
+  try {
+    const source = path.join(checkout, file);
+    const found = lstatSync(source, { throwIfNoEntry: false });
+    if (found === undefined) {
+      return 'The checkout has no such file.';
+    }
+    // Not a symbolic link either: what it points to is not what was named.
+    if (!found.isFile()) {
+      return 'It is not a regular file in the checkout.';
+    }
+    if (!isInside(realpathSync(checkout), realpathSync(path.dirname(source)))) {
+      return 'It lies outside the checkout, behind a symbolic link.';
+    }
+    // Asked with `./` in front: git takes the name as it is and not as a pattern, but would read a `:` it starts with as the start of an option.
+    // git refuses a path behind a symbolic link or inside a submodule.
+    const ignored = run('git', ['check-ignore', '--quiet', '--', `./${file}`], { cwd: worktree });
+    if (ignored.status === 1) {
+      return 'git does not ignore it at the commit of the worktree, where it would count as a change.';
+    }
+    if (ignored.status !== 0) {
+      return `git could not say whether it ignores it at the commit of the worktree: ${ignored.stderr.trim().replaceAll(/\s+/g, ' ')}`;
+    }
+    const target = path.join(worktree, file);
+    let existing = path.dirname(target);
+    while (!existsSync(existing)) {
+      existing = path.dirname(existing);
+    }
+    if (!isInside(realpathSync(worktree), realpathSync(existing))) {
+      return 'It would be written outside the worktree, behind a symbolic link.';
+    }
+    mkdirSync(path.dirname(target), { recursive: true });
+    // Never over a file that is there already.
+    copyFileSync(source, target, constants.COPYFILE_EXCL);
+    return null;
+  } catch (error) {
+    return errorMessage(error);
+  }
+};
+
+/** What a new worktree was given besides the commit, and what it could not be given. Each is left out when it is empty. */
+export type WorktreeExtras = {
+  /** The files of the session that were copied from the checkout. */
+  copiedFiles?: string[];
+  /** The files of the session that were not, each with the reason. */
+  notCopied?: { file: string; reason: string }[];
+  /** The submodules that are left empty although the checkout has them. */
+  missingSubmodules?: string[];
+};
+
+/**
+ * Creates a worktree at a commit for the code of the project to be run in: with the
+ * submodules the checkout has, and with a copy of the files the session names, which git
+ * ignores and a commit therefore does not hold.
+ */
+export const addWorktree = (worktree: string, start: string, files: string[] = []): WorktreeExtras => {
   git(['worktree', 'add', '--detach', worktree, start]);
-  return checkOutSubmodules(git(['rev-parse', '--show-toplevel']), worktree);
+  const checkout = git(['rev-parse', '--show-toplevel']);
+  const missingSubmodules = checkOutSubmodules(checkout, worktree);
+  const copiedFiles: string[] = [];
+  const notCopied: { file: string; reason: string }[] = [];
+  // The session is a file that can be written by hand: what is not a list of paths names nothing to copy.
+  const named: unknown[] = Array.isArray(files) ? files : [];
+  const seen = new Set<string>();
+  for (const entry of named) {
+    const file = typeof entry === 'string' ? pathWithin(entry) : null;
+    // One file is named once, however it is spelled.
+    const name = file ?? String(entry);
+    if (seen.has(name)) {
+      continue;
+    }
+    seen.add(name);
+    const reason = file === null ? 'It is not a path inside the repository.' : copyIgnoredFile(checkout, worktree, file);
+    if (reason === null) {
+      copiedFiles.push(name);
+    } else {
+      notCopied.push({ file: name, reason });
+    }
+  }
+  return {
+    ...(0 < copiedFiles.length ? { copiedFiles } : {}),
+    ...(0 < notCopied.length ? { notCopied } : {}),
+    ...(0 < missingSubmodules.length ? { missingSubmodules } : {}),
+  };
 };
 
 /** Removes the worktree of an action, if there is one. */

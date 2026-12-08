@@ -191,6 +191,49 @@ code {
   white-space: nowrap;
 }
 
+/* -------------------------------------------------------- Investigation */
+
+/* What was found out about the update of an isolated pull request: what its reader decides from, so it comes first and is not folded. */
+.investigation {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  scroll-margin-top: var(--space-md);
+}
+
+.investigation h2 {
+  font-size: var(--font-size-100);
+  font-weight: 700;
+}
+
+.investigation .parts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding: var(--space-md);
+  border: var(--line-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.investigation .parts > * {
+  max-width: 52rem;
+}
+
+.investigation h3 {
+  margin: 0 0 var(--space-xxs);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-75);
+  font-weight: 700;
+}
+
+.investigation ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
+  padding-left: var(--space-lg);
+}
+
 /* -------------------------------------------------------------- Section */
 
 /* The dependencies of one mark. The sections follow each other as the marks do: what needs a look first. */

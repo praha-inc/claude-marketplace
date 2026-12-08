@@ -30,6 +30,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { INVESTIGATION_TITLES, investigationOf, investigationParts } from './investigation.ts';
 import { describeChange, errorMessage, isUpdate, readSession, reportName, setOutput } from './shared.ts';
 import { boundSummaries, dependencyNames, IMPACT_LABELS, IMPACTS, notesLink, toHtml } from './summaries.ts';
 import { fill, html } from './template.ts';
@@ -132,6 +133,8 @@ const sectionsOf = (updates: Update[], summaries: Summary[]): Values[] => {
 };
 
 const page = (session: Session, action: OpenAction, summaries: Summary[], prepared: Date): string => {
+  // What was found out about the update of an isolated pull request, part by part, each sentence as text.
+  const investigation = action.kind === 'isolated' ? investigationOf(action.investigation) : null;
   return fill(readFileSync(path.join(ROOT, 'templates', 'report.html'), 'utf8'), {
     title: action.title,
     repository: session.repository,
@@ -142,6 +145,8 @@ const page = (session: Session, action: OpenAction, summaries: Summary[], prepar
     prepared: `${prepared.toISOString().slice(0, 16).replace('T', ' ')} UTC`,
     // The one value that is not text: the stylesheet of this plugin.
     styles: html(readFileSync(path.join(ROOT, 'assets', 'report.css'), 'utf8')),
+    investigationTitle: investigation === null ? '' : INVESTIGATION_TITLES[investigation.kind],
+    investigation: investigation === null ? [] : investigationParts(investigation).map(({ title, entries }) => ({ title, entries: entries.map((entry) => ({ text: html(toHtml(entry)) })) })),
     sections: sectionsOf(action.updates, summaries),
   });
 };

@@ -86,7 +86,7 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/decide.ts" <sessionDirectory> <decision>
 | `fix` | The pull request is isolated, and `allowed.fix` is true. | You add a commit to it in step 4. |
 | `hand-over` | Anything else: the cause is unknown, an unrelated failure came back after a rerun, or the fixes ran out. | What you found is posted for a person. |
 
-The script prints the `actions` it recorded, each with an `id` and a `notesFile`. It refuses a decision that does not fit the pull request and says why.
+The script prints the `actions` it recorded, each with an `id`, and with an `investigationFile` for a pull request that is opened or fixed, or a `notesFile` for a comment. It refuses a decision that does not fit the pull request and says why.
 
 The group is not changed by `isolate`. The `update` skill finds the isolated pull requests open on its next run and rebuilds the group without those dependencies.
 
@@ -151,14 +151,41 @@ The configuration lets the update merge on its own. That was decided for a chang
 
 It answers `merge` or `wait`. Take the answer as it is. Do not change the fix to turn a `wait` into a `merge`, and do not ask again: a pull request that waits is the normal case, and its reasons are what the reviewer reads first.
 
-### Write the notes
+### Write what you found
 
-Write to the `notesFile` of the action what a reviewer needs, in a few short paragraphs:
+Write to the `investigationFile` of the action what a reviewer needs, as JSON with these parts, each a list of sentences:
 
-- what failed, and which update caused it, with the evidence, or what the review had found and which of it you found to hold,
-- what you changed, and why that is the right adaptation,
-- what you ran to verify it, and what you could not verify,
-- when the approver was asked: its verdict and its reasons, as it gave them.
+```json
+{
+  "problem": ["..."],
+  "cause": ["..."],
+  "changed": ["..."],
+  "verified": ["..."],
+  "unverified": ["..."],
+  "approval": ["..."],
+  "left": ["..."],
+  "looked": ["..."]
+}
+```
+
+- `problem`: what failed, with the check and the message, or what the review had found and which of it you found to hold.
+- `cause`: which update caused it and why, with the evidence: the entry of the release notes, the line of the log, or the result of setting the update back.
+- `changed`: what you changed, file by file, and why that is the right adaptation. Leave it out when you changed nothing.
+- `verified`: what you ran to verify it, and what it showed.
+- `unverified`: what you could not verify.
+- `approval`: when the approver was asked, its verdict and its reasons, as it gave them.
+- `left`: what is left to do, when you could not fix the update.
+- `looked`: what you read and tried on the way, and what you ruled out, so that the reviewer does not have to look again.
+
+`problem` and `cause` are always there, and the others where there is something to say. It is shown in the description of the pull request and on its page, or with the fix as a comment, under the same headings every time. Write it in detail, for a reviewer who has not seen the logs: they should be able to follow from the failure to the change without opening either. A part holds up to eight sentences of up to 400 characters each. Each is plain text in your own words, in the language of the pull requests: put the names of functions, options, files, checks and versions between backticks, and write no other markup, no address and no name of a person.
+
+Then record it:
+
+```sh
+node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" describe <sessionDirectory> <id>
+```
+
+It refuses a file it cannot read as that, and says what is wrong: correct the file and run it again. `end` does not end an action of this skill that says nothing.
 
 ### End
 
@@ -172,7 +199,7 @@ Add `--automerge` when, and only when, the approver answered `merge`. It asks fo
 
 When you could not fix the update:
 
-- For an action of type `open`, undo your attempts (`git checkout -- . && git clean -fd` in the worktree, which keeps the update itself) and end the action without `--fix-message`. The isolated pull request is opened all the same, failing, with your notes saying what you found. That is what gets the dependency out of the group.
+- For an action of type `open`, undo your attempts (`git checkout -- . && git clean -fd` in the worktree, which keeps the update itself) and end the action without `--fix-message`. The isolated pull request is opened all the same, failing, with what you wrote saying what you found, and under `left` what is still to do. That is what gets the dependency out of the group.
 - For an action of type `fix`, abandon it, then decide `hand-over` and write its notes. A pull request with `awaitsFix` is then not tried again, so say what is left to change:
 
   ```sh

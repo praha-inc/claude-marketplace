@@ -73,6 +73,21 @@ export type Summary = {
   notesSource?: NotesSource;
 };
 
+/** `hold`: why the review of a group held an update back. `fix`: what broke with an update, and what was changed for it. */
+export type InvestigationKind = 'hold' | 'fix';
+
+/**
+ * What was found out about the update of an isolated pull request, in parts that are the
+ * same for every pull request: investigation.ts names them. Like a summary, it comes from a
+ * session that reads text others wrote. Read one a session or a marker holds with
+ * `investigationOf` of that file, and never as it is.
+ */
+export type Investigation = {
+  kind: InvestigationKind;
+  /** The sentences of each part, by the key of the part. */
+  parts: Record<string, string[]>;
+};
+
 /**
  * `group` holds the updates Renovate puts on one branch. `isolated` holds one dependency
  * that was taken out of a group: because it broke the checks of the group, together with
@@ -106,6 +121,8 @@ export type Marker = {
   needsFix?: boolean;
   /** What the updates change, as their review summarised it. Kept here so that a later run can show it again without a second review. */
   summaries?: Summary[];
+  /** For an isolated pull request: what was found out about its update. Kept here so that a later run can write it again, and the `fix` skill start from it. */
+  investigation?: Investigation;
 };
 
 /** The look each update of a group gets before it is applied, which review.ts records. */
@@ -157,6 +174,8 @@ export type OpenAction = ActionBase & {
   needsFix?: boolean;
   /** What the updates change: carried over from the pull request that is rebuilt, and recorded by review.ts for the updates it looked at. */
   summaries?: Summary[];
+  /** For an isolated pull request: what was found out about its update. Carried over from the one that is rebuilt, and recorded by work.ts when the action ends. */
+  investigation?: Investigation;
 };
 
 /** Add a commit to the branch of an isolated pull request. */
@@ -167,6 +186,8 @@ export type FixAction = ActionBase & {
   /** The head the fix was written on. The fix is not pushed onto another one. */
   head: string;
   fixMessage: string | null;
+  /** What the fix is for and what it changes, which work.ts records when the action ends. Posted with the fix. */
+  investigation?: Investigation;
 };
 
 /** Move the commits of a pull request onto the base branch, without changing them. */
@@ -381,12 +402,19 @@ export const FOOTER_START = '---\n<sub>Created by dependency-updater';
 export const SUMMARY_START = '<!-- dependency-updater:summary -->';
 export const SUMMARY_END = '<!-- /dependency-updater:summary -->';
 
-/** The part of a description that summarises its updates, with what stands around it, or nothing. */
-export const summaryBlockOf = (body: string): string => {
-  const start = body.indexOf(SUMMARY_START);
-  const end = body.indexOf(SUMMARY_END, start + 1);
-  return start === -1 || end === -1 ? '' : body.slice(start, end + SUMMARY_END.length);
+/** What stands around the part of a description that says what was found out about its update, which publish.ts writes anew each time. */
+export const INVESTIGATION_START = '<!-- dependency-updater:investigation -->';
+export const INVESTIGATION_END = '<!-- /dependency-updater:investigation -->';
+
+/** The part of a description between two of this plugin's markers, with the markers, or nothing. */
+const blockOf = (body: string, first: string, last: string): string => {
+  const start = body.indexOf(first);
+  const end = body.indexOf(last, start + 1);
+  return start === -1 || end === -1 ? '' : body.slice(start, end + last.length);
 };
+
+/** The part of a description that summarises its updates, with what stands around it, or nothing. */
+export const summaryBlockOf = (body: string): string => blockOf(body, SUMMARY_START, SUMMARY_END);
 
 /**
  * The notes in a description publish.ts rendered: what stands between the table of the
@@ -396,9 +424,9 @@ export const summaryBlockOf = (body: string): string => {
  */
 export const notesOf = (body: string): string => {
   // Without the summary of the updates, which is written anew: it stands before the table, and after it in a description from before that.
+  // And without what was found out about the update where that is written in parts, which the marker holds.
   const whole = body.replaceAll('\r\n', '\n');
-  const block = summaryBlockOf(whole);
-  const text = block === '' ? whole : whole.replace(block, () => '');
+  const text = [summaryBlockOf(whole), blockOf(whole, INVESTIGATION_START, INVESTIGATION_END)].reduce((rest, block) => (block === '' ? rest : rest.replace(block, () => '')), whole);
   const end = text.lastIndexOf(`\n\n${FOOTER_START}`);
   const lines = end === -1 ? [] : text.slice(0, end).split('\n');
   const table = lines.findIndex((line) => line.startsWith('|'));
@@ -1011,13 +1039,15 @@ export const nextActionId = (actions: Action[]): string => {
 };
 
 /** The files of an action in the directory of a session. */
-export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; carried: string; notes: string; review: string; summaries: string; changes: string; begun: string; worktree: string } => {
+export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; carried: string; notes: string; investigation: string; review: string; summaries: string; changes: string; begun: string; worktree: string } => {
   return {
     patch: path.join(directory, `${id}.patch`),
     fixPatch: path.join(directory, `${id}.fix.patch`),
     // What an isolated pull request holds besides its update, to put back when it is rebuilt.
     carried: path.join(directory, `${id}.carried.patch`),
     notes: path.join(directory, `${id}.notes.md`),
+    // What was found out about the update of an isolated pull request, in the parts investigation.ts names: work.ts reads it when the action ends.
+    investigation: path.join(directory, `${id}.investigation.json`),
     // The directory of what the review of a group is given: a file for each unit of it, with the updates to look at.
     review: path.join(directory, `${id}.review`),
     // The directory of what the review of a group found each update to change: a file for each unit, which review.ts reads.

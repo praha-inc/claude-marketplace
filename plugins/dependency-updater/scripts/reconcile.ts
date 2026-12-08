@@ -3,11 +3,18 @@
  * branch and the pull requests that are on GitHub. It reads nothing itself, so that it can
  * be given any state to decide on.
  */
+import { investigationOf } from './investigation.ts';
 import { dependencyKey, nextActionId, targetKey, updateKey } from './shared.ts';
 import { carriedSummaries } from './summaries.ts';
 
 import type { DetectedBranch } from './detect.ts';
-import type { Action, Marker, Update } from './shared.ts';
+import type { Action, Investigation, Marker, Update } from './shared.ts';
+
+/** What the marker of a pull request says was found out about its update, for the action that rebuilds it. */
+const carriedInvestigation = (marker: Marker): { investigation?: Investigation } => {
+  const investigation = investigationOf(marker.investigation);
+  return investigation === null ? {} : { investigation };
+};
 
 export type KnownPullRequest = {
   number: number;
@@ -213,6 +220,8 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
         ...(marker.held === true ? { held: true } : {}),
         ...(marker.held === true && marker.needsFix === true ? { needsFix: true } : {}),
         summaries: carriedSummaries(marker.summaries, marker.updates),
+        // What was found out about the update is as true of the branch that is rebuilt.
+        ...carriedInvestigation(marker),
       });
     } else {
       leave(pullRequest, 'The branch conflicts with the base branch, but someone else pushed to it, so the conflict is theirs to resolve.');

@@ -315,7 +315,44 @@ jobs:
 - The jobs `pages` and `page` publish the pages of [What an update changes](#what-an-update-changes): one for each pull request, with its updates and no others. `archive: false` is what lets a link open a page in the browser instead of downloading an archive. It needs `actions/upload-artifact` v7 or later, takes one file, and names the artifact after it, which is why each page has a job of its own: `pages` lists them, and the matrix of `page` writes and uploads one each. The publish job then lists the artifacts of the run with the token of GitHub Actions, for which it needs `actions: read`, and `--reports` has each pull request link to the artifact that carries the name of its page. Leave the two jobs, the step and the option out, and set `needs` of the publish job back to `prepare` without its `if`, and the pull requests carry their one line for each update and no link.
 - The pages are written in jobs of their own and not in the prepare job, so that a page is what the template of the plugin makes of the session, whatever happened where Claude ran. The publish job runs when a page could not be written, too: a pull request is not kept back for its page.
 
-#### Fixing
+#### What was found out about an isolated update
+
+A group is merged from its summaries. An isolated pull request is decided from more than that: why the update is held back, or what broke the checks with it and what was changed for that. So whoever looked into the update writes that down in parts that are the same on every pull request, each a short list of sentences, and a part with nothing to say is left out.
+
+For an update the review held back, under "Why this update is held back":
+
+| Part | What it says |
+|------|--------------|
+| What was found | The change between the two versions, or the place that states the old version, that holds the update. Always there. |
+| Where in this repository | Each place it applies to, with what would have to change there. |
+| What has to be decided or changed | What stands between the pull request and its merge. Always there. |
+| What can be done | The ways to go on, such as changing the code or staying on the version. |
+| What was looked at | The notes that were read and what was searched, so that you can tell what was not. |
+
+For an update that broke the checks, or that the `fix` skill changed your code for, under "What broke, and what was changed for it":
+
+| Part | What it says |
+|------|--------------|
+| What was wrong | The check that failed and how, or what the review found. Always there. |
+| The cause | The change in the dependency that it comes from. Always there. |
+| What was changed | Each file that was changed, with what was changed in it. |
+| How it was verified | The checks that were run with the change, and their result. |
+| What was not verified | What no check that could be run covers. |
+| The verdict on the change | What the `verifier` agent said about it. |
+| What is left to do | What you have to do before merging, or why no fix was found. |
+| What was looked at | The logs and notes that were read. |
+
+It is shown in three places, with the same parts in each:
+
+- **In the description of the pull request**, after the summary of its update and before the table. A fix that is pushed to a pull request that was held back replaces what the description said with what was changed.
+- **In the comment** the `fix` skill leaves when it pushes that fix.
+- **On the page of the pull request**, as its first section, before the updates. A page is written when a pull request is opened or rebuilt, so a fix that is pushed to one later is in the description and the comment, and on the page from the next time the pull request is rebuilt.
+
+Claude writes it to a file, as JSON with a list of sentences for each part, and `work.ts describe` records it. The script refuses a file with a part it does not know, without one that is always there, or with a part of more than eight sentences or a sentence of more than 400 characters, and says which, for Claude to correct. An update that is held back is not prepared without it, and neither is the pull request of a dependency the `fix` skill takes out of its group. It is handled as a summary is: the later jobs take from the session only the parts named above, cut to those lengths, and write every sentence as text, which links nothing and mentions nobody in a description or a comment, and is escaped on the page. Nothing is decided from it, and nobody has checked it, which the description says under it.
+
+A pull request that is rebuilt keeps it, in the marker of its description, as it keeps its summaries. One that was opened before the plugin wrote it in parts keeps the text its description has, where that stood between the table and the footer.
+
+### Fixing
 
 ```yaml
 name: Fix dependency updates
@@ -494,7 +531,7 @@ Claude chooses the units, from the names, the versions and the files of the upda
 
 Allow the `Agent` tool in the workflow for it, as above. Where it cannot be started, Claude does the review itself, by the reasons that your repository alone decides, and without the release notes, and prepares the pull requests that hold an update back one after another.
 
-A dependency that is held back is taken out of its group, and gets a pull request of its own that holds its update and nothing else. Dependencies that state the same thing, such as a runtime and its types, are held back together, in one pull request. Its description says what was found and where: the places that state the old version, or the change the release notes name with each place in your code that uses it and what would have to change there. It never merges on its own, and it is an isolated pull request in every other way: see [An isolated dependency](#an-isolated-dependency). The rest of the group goes on without it.
+A dependency that is held back is taken out of its group, and gets a pull request of its own that holds its update and nothing else. Dependencies that state the same thing, such as a runtime and its types, are held back together, in one pull request. Its description says what was found and where: the places that state the old version, or the change the release notes name with each place in your code that uses it and what would have to change there, in the parts of [What was found out about an isolated update](#what-was-found-out-about-an-isolated-update). It never merges on its own, and it is an isolated pull request in every other way: see [An isolated dependency](#an-isolated-dependency). The rest of the group goes on without it.
 
 What happens to it then depends on why it is held:
 
@@ -563,7 +600,7 @@ A pull request that is rebuilt keeps the summaries of the updates it already hel
 2. **Find out what broke**: Claude reproduces the failure in a worktree, and the `investigator` agent works out which update caused it, from the logs, the release notes and by setting updates back one at a time.
 3. **Decide**: The failed jobs are run once more when the failure is unrelated. Otherwise each dependency that broke the checks is isolated.
 4. **Fix**: In the isolated pull request, Claude applies the update, then changes the code so that the checks pass. The `verifier` agent, which is not told what was changed or why, checks that the change adapts the code to the new version rather than weakening a test, a rule or a check.
-5. **Publish**: The isolated pull request is opened with two commits, the update and the fix, and with what was found in its description.
+5. **Publish**: The isolated pull request is opened with two commits, the update and the fix, and with what was found in its description: see [What was found out about an isolated update](#what-was-found-out-about-an-isolated-update).
 
 For an update that was held back until the code is changed, steps 2 and 3 are short: the pull request is already an isolated one, and its description says which places have to change. Claude checks them against the code and the release notes, makes the change, and runs the checks of the project that cover it. The fix is pushed to the pull request as a second commit, with a comment that says what was changed and what no check could confirm.
 

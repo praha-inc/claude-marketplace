@@ -40,6 +40,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { investigationBlock, investigationMarkdown, investigationOf } from './investigation.ts';
 import {
   actionFiles,
   branchPrefix,
@@ -74,7 +75,7 @@ import {
 import { boundSummaries, fittingSummaries, summaryBlock } from './summaries.ts';
 import { changesVersionsOnly, versionsIn } from './version-change.ts';
 
-import type { Action, Author, CloseAction, CommentAction, FixAction, Marker, OpenAction, RebaseAction, RerunAction, Session, Summary, Update } from './shared.ts';
+import type { Action, Author, CloseAction, CommentAction, FixAction, Investigation, Marker, OpenAction, RebaseAction, RerunAction, Session, Summary, Update } from './shared.ts';
 import type { Expected } from './version-change.ts';
 
 /** The names of the lock files a commit that only updates dependencies may change. */
@@ -369,7 +370,9 @@ const onlyUpdates = (start: string, head: string, updates: Update[]): boolean =>
 
 /**
  * The description of a pull request. `summary` is the part that says what its updates
- * change, as summaries.ts writes it, and `notes` what was found out about them.
+ * change, as summaries.ts writes it. What was found out about an isolated update follows it,
+ * in the parts investigation.ts names, from the marker. `notes` is the text a description
+ * from before those parts carried, which stays after the table.
  */
 const renderBody = (marker: Marker, notes: string, summary: string): string => {
   const rows = marker.updates.map((update) => {
@@ -394,6 +397,7 @@ const renderBody = (marker: Marker, notes: string, summary: string): string => {
       ? `${marker.needsFix === true ? toFix : heldBack} ${merging} It is not moved to newer versions.`
       : `This update did not pass the checks together with the other updates of its group, so it was taken out of the group. ${merging} It is not moved to newer versions.`;
   }
+  const investigation = investigationBlock(investigationOf(marker.investigation));
   const footer = marker.kind === 'group'
     ? 'The branch is rebuilt when the updates of the group change. A commit pushed to it by someone else stops that.'
     : 'While this pull request is open, the dependency stays out of its group. Closing it without merging keeps this version out for good. The branch is rebuilt when it conflicts with the base branch. A commit pushed to it by someone else stops that.';
@@ -402,6 +406,8 @@ const renderBody = (marker: Marker, notes: string, summary: string): string => {
     introduction,
     // Before the table: what a reader comes for, and the link to the page, which a long table would push out of sight.
     ...(summary === '' ? [] : [summary]),
+    // What was found out about an isolated update comes before its table too: it is what the reader decides from.
+    ...(investigation === '' ? [] : [investigation]),
     ['| Package | Change | Type | File |', '|---|---|---|---|', ...rows].join('\n'),
     ...(notes === '' ? [] : [notes]),
     `${FOOTER_START} from the Renovate configuration of this repository. ${footer}</sub>`,
@@ -649,6 +655,8 @@ const open = (context: Context, action: OpenAction): Outcome => {
   const lease = current === null ? [] : [`--force-with-lease=refs/heads/${branch}:${current}`];
   git(['push', '--quiet', ...lease, 'origin', `${head}:refs/heads/${branch}`]);
 
+  // What was found out about the update of an isolated pull request, as the session says it: taken part by part, and written as text.
+  const found: Investigation | null = action.kind === 'isolated' ? investigationOf(action.investigation) : null;
   const marker: Marker = {
     version: 1,
     kind: action.kind,
@@ -662,7 +670,9 @@ const open = (context: Context, action: OpenAction): Outcome => {
     ...(action.kind === 'group' && action.review?.done === true ? { reviewed: true, summarised: true } : {}),
     ...(held ? { held: true } : {}),
     ...(needsFix ? { needsFix: true } : {}),
+    ...(found === null ? {} : { investigation: found }),
   };
+  // The text a description from before the parts carried stays, where the session writes nothing in its place.
   const notes = readNotes(context, action.id) || (existing === null ? '' : notesOf(existing.body));
   // What the updates change, as the session says their review found it. The description
   // shows a line for each, and the marker keeps the rest for the run that rebuilds this.
@@ -718,6 +728,19 @@ const waitingBody = (pullRequest: PullRequest, marker: Marker, head: string): st
     : withMarker(pullRequest.body, { ...marker, head });
 };
 
+/**
+ * The description of an isolated pull request a fix is pushed to. Where the fix says what
+ * broke and what was changed, in parts, the description says that from then on in place of
+ * what it said before: a reader decides from how the pull request is, not from how it was.
+ */
+const fixedBody = (pullRequest: PullRequest, marker: Marker, head: string, investigation: Investigation | null): string => {
+  if (investigation === null) {
+    return waitingBody(pullRequest, marker, head);
+  }
+  const next: Marker = { ...marker, head, automerge: false, investigation };
+  return withMarker(renderBody(next, notesOf(pullRequest.body), summaryBlockOf(pullRequest.body)), next);
+};
+
 const fix = (context: Context, action: FixAction): Outcome => {
   const { pullRequest, marker } = ownPullRequest(context, action.pullRequest);
   const files = actionFiles(context.directory, action.id);
@@ -740,10 +763,14 @@ const fix = (context: Context, action: FixAction): Outcome => {
   // Before the push: a fix must never be merged by a setting that was meant for the update alone.
   disableAutomerge(pullRequest, warnings);
   git(['push', '--quiet', 'origin', `${head}:refs/heads/${pullRequest.headRefName}`]);
+  // Only what a fix says: the parts of a hold are not what a fix action holds.
+  const found = investigationOf(action.investigation);
+  const investigation = found?.kind === 'fix' ? found : null;
   recorded(pullRequest.headRefName, head, action.head, () => {
-    return gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], waitingBody(pullRequest, marker, head));
+    return gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], fixedBody(pullRequest, marker, head, investigation));
   });
-  comment(pullRequest.number, [readNotes(context, action.id) || `Pushed a fix: ${message}`, COMMENT_MARKERS.fix].join('\n\n'));
+  const said = investigation === null ? readNotes(context, action.id) : investigationMarkdown(investigation);
+  comment(pullRequest.number, [said || `Pushed a fix: ${message}`, COMMENT_MARKERS.fix].join('\n\n'));
 
   return outcome(action, 'done', `Pushed a fix to #${pullRequest.number}.`, { url: pullRequest.url, warnings });
 };

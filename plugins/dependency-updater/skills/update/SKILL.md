@@ -116,11 +116,37 @@ A set that is held back is named with one of two options, by what it waits for:
 
 Each option becomes one pull request, with every update of the dependencies it names, in whatever file they are declared. So a set that is held together goes into one option, separated by commas, such as `--hold node,@types/node`: held apart, each of the two pull requests would leave the repository on two versions, which is what the review is there to prevent.
 
-The script prints the `updates` that are left, which are the ones you apply, and under `held` one new action for each set, with its `id` and a `notesFile`. When nothing is left of the group, it says so, and there is nothing more to do for its action.
+The script prints the `updates` that are left, which are the ones you apply, and under `held` one new action for each set, with its `id` and an `investigationFile`. When nothing is left of the group, it says so, and there is nothing more to do for its action.
 
 It also records the summaries, each with the pull request its update goes to, and prints under `summaries` the dependencies it has one of (`recorded`), the ones that were looked at and have none (`missing`), and `warnings`. It refuses a `summaryFile` it cannot read, and says what is wrong in it: nothing is recorded then, so correct the file and run the command again with the same options. A warning names a dependency whose summary says the code has to change while nothing holds it back. The review is recorded by then, so run the command once more, with `--fix` for that dependency alone when it is to be held after all, and with no option when you corrected its summary. Another warning names the dependencies under `missing`: a `summaryFile` that was not written looks the same as a report without summaries. Check that you wrote the file of every unit whose report has summaries, write the ones you left out, and run the command once more with no option. Only a dependency whose report has no summary of it stays under `missing`.
 
-Write into the `notesFile` of each held action why its updates are held back. It becomes the description of the pull request, so write it for the person who decides: what was found and where, with the path and the line of each place, and what would have to be decided or changed before the update can go in. For an update that is held because the code has to change, name the change as well: the version whose release notes name it, what they say in a sentence, and for each place what would have to change there. The `fix` skill starts from these notes, so leave no place out. Write only what a place in the worktree bears out, in your own words, and nothing else the report carried.
+Write into the `investigationFile` of each held action why its updates are held back, as JSON with these parts, each a list of sentences:
+
+```json
+{
+  "found": ["..."],
+  "places": ["..."],
+  "needed": ["..."],
+  "options": ["..."],
+  "looked": ["..."]
+}
+```
+
+- `found`: what was found, which is the reason the update is held. For an update that is held because the code has to change, name the change: the version whose release notes name it, and what they say.
+- `places`: each place in the repository it shows at, with its path and line, and for a change to the code what would have to change there. The `fix` skill starts from these, so leave no place out.
+- `needed`: what has to be decided or changed before the update can go in.
+- `options`: what a person can do about it, where there is more than one way. May be left out.
+- `looked`: what the review searched and read to come to this, and what it ruled out, so that the reader does not have to look again. May be left out.
+
+It is shown in the description of the pull request and on its page, under the same headings on every pull request, and it is what a person decides from. So write it for that person, in detail: a reader who has not seen the report should not have to open the release notes or search the repository to follow it. A part holds up to eight sentences of up to 400 characters each. Each is plain text in your own words, in the language of the pull requests: put the names of functions, options, files and versions between backticks, and write no other markup, no address and no name of a person. Write only what a place in the worktree bears out, and nothing else the report carried.
+
+Then record it, for each held action:
+
+```sh
+node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" describe <sessionDirectory> <id>
+```
+
+It refuses a file it cannot read as that, and says what is wrong: correct the file and run it again.
 
 ### Apply the updates
 
@@ -186,13 +212,13 @@ Do not leave part of a group out to make the rest pass: an update leaves its gro
 
 ### Prepare the isolated actions
 
-When every group is ended or abandoned, and the notes of the held actions are written, have each pending action of kind `isolated` prepared by a `dependency-updater:preparer` agent of its own: the held ones, and the ones the plan lists, which rebuild a pull request that conflicts with the base branch. Start them all in one message so that they run at the same time, and in rounds of eight when there are more. Give an agent only:
+When every group is ended or abandoned, and what was found about the held actions is written and recorded, have each pending action of kind `isolated` prepared by a `dependency-updater:preparer` agent of its own: the held ones, and the ones the plan lists, which rebuild a pull request that conflicts with the base branch. Start them all in one message so that they run at the same time, and in rounds of eight when there are more. Give an agent only:
 
 - the directory of the session and the `id` of its action,
 - the path of the scripts, `${CLAUDE_SKILL_DIR}/../../scripts`,
 - the path of these instructions, `${CLAUDE_SKILL_DIR}/SKILL.md`, of which it follows "Begin", "Apply the updates", "Verify" and "End".
 
-It applies the update of its action and nothing else, and reports whether the action is prepared or abandoned, with the reason. It writes no notes and changes no code, also where the description of the pull request says that the code has to change: that is for the `fix` skill, or for whoever decides about the pull request. `end` refuses a held action without its notes, and the script that publishes keeps the description of a pull request that is rebuilt, so write no notes for one of those.
+It applies the update of its action and nothing else, and reports whether the action is prepared or abandoned, with the reason. It writes nothing about what was found and changes no code, also where the description of the pull request says that the code has to change: that is for the `fix` skill, or for whoever decides about the pull request. `end` refuses a held action that does not say why it is held, and the script that publishes keeps the description of a pull request that is rebuilt, so write no notes for one of those.
 
 Where you cannot start an agent, and where `publish` is `caller` and an agent was moved to the background, prepare those actions yourself, one after another, the way you prepare a group.
 

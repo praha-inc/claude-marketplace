@@ -33,6 +33,7 @@ import { parseArgs } from 'node:util';
 
 import { fetchChecks, judgeChecks } from './checks.ts';
 import { renovateVersion } from './detect.ts';
+import { investigationOf, investigationText } from './investigation.ts';
 import {
   COMMENT_MARKERS,
   commentsBy,
@@ -258,10 +259,11 @@ const main = (): number => {
       : path.resolve(values.output);
     mkdirSync(directory, { recursive: true });
     saveLogs(directory, repository.name, failingChecks);
-    // What the review found, as the description of the pull request says it.
+    // What the review found, as the pull request says it: in the parts its marker holds, and in the text a description from before those parts carried.
     const findingsFile = path.join(directory, 'findings.md');
     if (awaitsFix) {
-      writeFileSync(findingsFile, `${notesOf(pullRequest.body)}\n`);
+      const found = investigationOf(marker.investigation);
+      writeFileSync(findingsFile, `${[...(found === null ? [] : [investigationText(found)]), notesOf(pullRequest.body)].filter((text) => text !== '').join('\n\n')}\n`);
     }
 
     const rerunDone = comments.some((comment) => comment.includes(COMMENT_MARKERS.rerun(pullRequest.headRefOid)));

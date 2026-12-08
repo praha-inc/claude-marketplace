@@ -252,8 +252,8 @@ const main = (): number => {
           // Whether a change to the code is all the update waits for, which the `fix` skill then makes.
           needsFix: action.needsFix === true,
           updates: action.updates,
-          // What is written here is the description of the pull request: why the update is held back.
-          notesFile: actionFiles(directory, action.id).notes,
+          // What is written here goes into the description of the pull request and onto its page: why the update is held back, in parts.
+          investigationFile: actionFiles(directory, action.id).investigation,
         })),
         summaries: {
           recorded: summaries.map((summary) => summary.depName),

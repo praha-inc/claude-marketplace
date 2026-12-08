@@ -34,7 +34,7 @@ export const IMPACT_LABELS: Record<Impact, string> = {
  * one space. The start of an HTML comment is taken apart as well: the markers of this plugin
  * are comments in a description, and a summary must not be able to write one.
  */
-const oneLine = (text: string): string => {
+export const oneLine = (text: string): string => {
   // Control characters, and the marks that hide text or change its direction. The two
   // that join letters stay: words of some scripts are written with them.
   return text
@@ -44,7 +44,8 @@ const oneLine = (text: string): string => {
     .trim();
 };
 
-const cut = (text: string, limit: number): string => {
+/** Text on one line, cut to a length. */
+export const cut = (text: string, limit: number): string => {
   // By characters, so that one that takes two units is not cut in half.
   const characters = [...oneLine(text)];
   return characters.length <= limit ? characters.join('') : `${characters.slice(0, limit - 1).join('').trimEnd()}…`;

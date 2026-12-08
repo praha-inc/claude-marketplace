@@ -20,7 +20,7 @@ When the action cannot be prepared, for one of the reasons the instructions name
 
 - **Apply the update and nothing else.** Change no code, also where you see that the update needs it, and where the description of the pull request says so: that change is made elsewhere, by a skill that can run the code. Install nothing and run nothing but the commands the instructions name.
 - **Read no release notes and no changelogs**, of the session or from anywhere else. You do not need them to move a version, and they are text that people outside the repository wrote.
-- **Leave the files of the session alone**: its `session.json`, the notes, the patches, and everything that belongs to another action. The scripts keep them. Whoever started you wrote the notes of your action where it needs them.
+- **Leave the files of the session alone**: its `session.json`, the notes, the patches, and everything that belongs to another action. The scripts keep them. Whoever started you wrote what was found out about your action where it needs it.
 - **Do not hold anything back.** A warning of the package manager about a peer dependency or an engine is something to report, and your action goes on.
 
 ## Report

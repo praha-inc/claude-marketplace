@@ -14,7 +14,11 @@
 
   A name that report.ts does not give is an error, and so is a block that is not closed.
 
-  The page                title, repository, number, branch, baseRef, kind, prepared, styles, sections
+  The page                title, repository, number, branch, baseRef, kind, prepared, styles,
+                          investigationTitle, investigation, sections
+  A part of what was      title, entries
+  found out
+  An entry                text
   A section               impact, label, count, open, dependencies
   A dependency            anchor, name, versions, types, headline, changes, places, files, sourceUrl,
                           notesUrl, notesLabel
@@ -29,6 +33,10 @@
   scrolls, each with its dependencies by name, and each can be folded: the name of a section
   leads to it, and the rest of its line folds its list. Where the window is not wide, the
   counts under the title lead to the sections instead.
+
+  The page of an isolated pull request says first what was found out about its update: why it
+  is held back, or what broke with it and what was changed. That has the same parts on every
+  page, which investigation.ts names.
 #-->
 <!doctype html>
 <html lang="en">
@@ -46,6 +54,9 @@
 <body>
 <div class="page">
 <nav class="contents" aria-label="Sections">
+  <!-- if investigation -->
+  <a class="category" href="#investigation">{{investigationTitle}}</a>
+  <!-- end if investigation -->
   <!-- each sections -->
   <details data-impact="{{impact}}" open>
     <summary><a class="category" href="#{{impact}}">{{label}}</a> <span class="count">{{count}}</span></summary>
@@ -64,6 +75,22 @@
     </p>
     <p class="notice">Summarised by Claude from the release notes of each dependency, and not checked by anyone. Read the notes of a dependency before relying on what is said about it here.</p>
   </header>
+
+  <!-- if investigation -->
+  <section class="investigation" id="investigation">
+    <h2>{{investigationTitle}}</h2>
+    <div class="parts">
+      <!-- each investigation -->
+      <div>
+        <h3>{{title}}</h3>
+        <ul>
+          <!-- each entries --><li>{{text}}</li><!-- end each entries -->
+        </ul>
+      </div>
+      <!-- end each investigation -->
+    </div>
+  </section>
+  <!-- end if investigation -->
 
   <!-- each sections -->
   <section class="section" id="{{impact}}" data-impact="{{impact}}">

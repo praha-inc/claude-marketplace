@@ -49,6 +49,8 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/work.ts" begin <sessionDirectory> <id>
 
 It creates a git worktree at the base branch and prints its path as `worktree`, with the `updates` of the action. Make every change of this action inside that worktree, and nowhere else: the working tree of the user is not touched by this skill.
 
+Read all of what a script of this skill prints, and do not cut it with `head`, `tail` or `grep`: what comes last is often what the next step needs, such as `toReview`. `begin` can be run again for an action that is begun, and prints the same again. `abandon` is not a way to start an action over: it gives the action up for this run.
+
 `end` and `abandon` remove the worktree. A shell that is still inside it then has no directory, and its next command does not run: when a command has to run in the worktree, go back to where you started before either of the two.
 
 ### Review the updates

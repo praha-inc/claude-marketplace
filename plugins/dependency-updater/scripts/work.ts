@@ -12,7 +12,8 @@
  *   request, and at the head of the pull request for one that fixes it. The submodules the
  *   checkout has are checked out in it too, and the files the session names are copied to
  *   it. For a group with updates to review, it prints them in a few words, for the review
- *   to be split into units.
+ *   to be split into units. Run again for an action that is begun, it prints the same again
+ *   and changes nothing: whoever lost what it printed has no other way to it.
  * - `verify` checks that the updates of an `open` action were applied, by asking Renovate
  *   again in the worktree: an update that was applied is no longer reported. For a group it
  *   also checks that its updates were reviewed, which review.ts records, and that none the
@@ -23,7 +24,8 @@
  *   update pass, and removes the worktree. Only an isolated pull request may have one. With
  *   `--automerge` it asks for that pull request to merge on its own, which publish.ts only
  *   grants for a dependency taken out of a group that merges on its own.
- * - `abandon` gives the action up and says why.
+ * - `abandon` gives the action up and says why. That is final for the session: an action that
+ *   was abandoned is not begun again.
  *
  * The two patches become two commits, so that a reviewer can read the fix apart from the
  * update it belongs to.
@@ -40,6 +42,7 @@ import {
   findAction,
   git,
   gitRaw,
+  isRecord,
   namesToReview,
   readSession,
   removeWorktree,
@@ -121,16 +124,21 @@ const stagedPatch = (worktree: string): string => {
 };
 
 const begin = (directory: string, session: Session, action: OpenAction | FixAction): void => {
-  const { worktree } = actionFiles(directory, action.id);
+  const { worktree, begun } = actionFiles(directory, action.id);
+  let extras: Record<string, unknown>;
   if (existsSync(worktree)) {
-    throw new Error(`The action ${action.id} was already begun in ${worktree}. Go on there, or abandon it first.`);
+    // Asked again, it says the same again and leaves the worktree as it is. To refuse would
+    // leave whoever lost the output with nothing but to abandon the action, which is final.
+    const kept: unknown = existsSync(begun) ? JSON.parse(readFileSync(begun, 'utf8')) : {};
+    extras = { ...(isRecord(kept) ? kept : {}), alreadyBegun: true };
+  } else {
+    const start = action.type === 'open' ? session.baseSha : action.head;
+    if (run('git', ['cat-file', '-e', `${start}^{commit}`]).status !== 0) {
+      git(['fetch', '--quiet', 'origin', action.type === 'open' ? session.baseRef : action.branch]);
+    }
+    extras = addWorktree(worktree, start, session.worktreeFiles);
+    writeFileSync(begun, `${JSON.stringify(extras)}\n`);
   }
-
-  const start = action.type === 'open' ? session.baseSha : action.head;
-  if (run('git', ['cat-file', '-e', `${start}^{commit}`]).status !== 0) {
-    git(['fetch', '--quiet', 'origin', action.type === 'open' ? session.baseRef : action.branch]);
-  }
-  const extras = addWorktree(worktree, start, session.worktreeFiles);
 
   const reviewed = toReview(action);
   print({
@@ -341,7 +349,7 @@ const main = async (): Promise<number> => {
       throw new Error(`The action ${id} is of type "${action.type}", which needs no work.`);
     }
     if (action.status !== 'pending') {
-      throw new Error(`The action ${id} is already ${action.status}.`);
+      throw new Error(`The action ${id} is already ${action.status}${action.status === 'failed' ? ': it was abandoned, and an action is not begun again in the session it was abandoned in' : ''}.`);
     }
     if (command === 'begin') {
       begin(directory, session, action);

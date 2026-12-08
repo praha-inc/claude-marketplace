@@ -1011,7 +1011,7 @@ export const nextActionId = (actions: Action[]): string => {
 };
 
 /** The files of an action in the directory of a session. */
-export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; carried: string; notes: string; review: string; summaries: string; changes: string; worktree: string } => {
+export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; carried: string; notes: string; review: string; summaries: string; changes: string; begun: string; worktree: string } => {
   return {
     patch: path.join(directory, `${id}.patch`),
     fixPatch: path.join(directory, `${id}.fix.patch`),
@@ -1024,6 +1024,8 @@ export const actionFiles = (directory: string, id: string): { patch: string; fix
     summaries: path.join(directory, `${id}.summaries`),
     // The directory of what changed in the dependencies the review looks at, as their maintainers describe it.
     changes: path.join(directory, `${id}.changes`),
+    // What the worktree of the action was given when it was begun, for work.ts to say again when it is asked again.
+    begun: path.join(directory, `${id}.begun.json`),
     worktree: path.join(directory, 'worktrees', id),
   };
 };

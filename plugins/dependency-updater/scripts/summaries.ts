@@ -35,17 +35,19 @@ export const IMPACT_LABELS: Record<Impact, string> = {
  * are comments in a description, and a summary must not be able to write one.
  */
 const oneLine = (text: string): string => {
-  // Control characters, and the marks that hide text or change its direction.
+  // Control characters, and the marks that hide text or change its direction. The two
+  // that join letters stay: words of some scripts are written with them.
   return text
-    .replaceAll(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ')
+    .replaceAll(/(?:[\p{Cc}\p{Zl}\p{Zp}]|(?![\u200C\u200D])\p{Cf})+/gu, ' ')
     .replaceAll('<!--', '<! --')
     .replaceAll(/\s+/g, ' ')
     .trim();
 };
 
 const cut = (text: string, limit: number): string => {
-  const line = oneLine(text);
-  return line.length <= limit ? line : `${line.slice(0, limit - 1).trimEnd()}…`;
+  // By characters, so that one that takes two units is not cut in half.
+  const characters = [...oneLine(text)];
+  return characters.length <= limit ? characters.join('') : `${characters.slice(0, limit - 1).join('').trimEnd()}…`;
 };
 
 const isImpact = (value: unknown): value is Impact => {
@@ -144,7 +146,7 @@ export const parseSummaries = (text: string, names: string[], source: string): {
     }
     if (typeof entry['headline'] !== 'string' || oneLine(entry['headline']) === '') {
       found.push('"headline" is empty');
-    } else if (LIMITS.headline < oneLine(entry['headline']).length) {
+    } else if (LIMITS.headline < [...oneLine(entry['headline'])].length) {
       found.push(`"headline" is longer than ${LIMITS.headline} characters`);
     }
     for (const [key, limit] of [['changes', LIMITS.changes], ['places', LIMITS.places]] as const) {
@@ -153,7 +155,7 @@ export const parseSummaries = (text: string, names: string[], source: string): {
         found.push(`"${key}" is not a list of texts`);
       } else if (limit < list.length) {
         found.push(`"${key}" holds more than ${limit} entries`);
-      } else if (list.some((item: string) => LIMITS.entry < oneLine(item).length)) {
+      } else if (list.some((item: string) => LIMITS.entry < [...oneLine(item)].length)) {
         found.push(`an entry of "${key}" is longer than ${LIMITS.entry} characters`);
       }
     }
@@ -211,7 +213,8 @@ export const toMarkdown = (text: string): string => {
 /** The dependencies of an action in the order they are shown: what needs a look first, and by name within that. */
 export const dependencyNames = (updates: Update[], summaries: Summary[]): string[] => {
   const rank = (depName: string): number => {
-    const impact = summaries.find((summary) => summary.depName === depName)?.impact ?? 'none';
+    // One without a summary is shown as one nobody read the notes of.
+    const impact = summaries.find((summary) => summary.depName === depName)?.impact ?? 'unknown';
     return IMPACTS.indexOf(impact);
   };
   return [...new Set(updates.map((update) => update.depName))].toSorted((a, b) => rank(a) - rank(b) || a.localeCompare(b));

@@ -934,7 +934,8 @@ const main = (): number => {
     }
     // Not any address: it is written into descriptions as the place to read about the updates.
     const report = values.report === undefined || values.report === '' ? null : values.report;
-    if (report !== null && !(report.startsWith(`${repository.url}/actions/runs/`) && /^\/actions\/runs\/\d+\/artifacts\/\d+$/.test(report.slice(repository.url.length)))) {
+    // The names of an owner and of a repository are the same in any case.
+    if (report !== null && !(report.toLowerCase().startsWith(`${repository.url.toLowerCase()}/actions/runs/`) && /^\/actions\/runs\/\d+\/artifacts\/\d+$/.test(report.slice(repository.url.length)))) {
       throw new Error(`--report takes the address of an artifact of a workflow run of this repository, such as ${repository.url}/actions/runs/1/artifacts/2, and "${report}" is not one.`);
     }
     if (run('git', ['config', 'user.name']).stdout.trim() === '' || run('git', ['config', 'user.email']).stdout.trim() === '') {

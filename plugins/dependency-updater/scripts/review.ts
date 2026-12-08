@@ -39,8 +39,10 @@ import {
   actionFiles,
   errorMessage,
   findAction,
+  isNotesSource,
   isolatedAction,
   isolatedBranch,
+  isRecord,
   namesToReview,
   nextActionId,
   removeWorktree,
@@ -49,7 +51,7 @@ import {
 } from './shared.ts';
 import { boundSummaries, parseSummaries } from './summaries.ts';
 
-import type { Action, OpenAction, Session, Summary, Update } from './shared.ts';
+import type { Action, NotesSource, OpenAction, Session, Summary, Update } from './shared.ts';
 
 const USAGE = 'Usage: node review.ts <session directory> <action> [--hold <dependency>[,<dependency>]...]... [--fix <dependency>[,<dependency>]...]...';
 
@@ -138,6 +140,30 @@ const readSummaries = (directory: string, id: string, names: string[]): Omit<Sum
   return summaries;
 };
 
+/**
+ * Where the notes of each dependency were read, as units.ts wrote it into the files of the
+ * units. A summary is given it from here, and not from what whoever wrote the summary says.
+ */
+const readSources = (directory: string, id: string): Map<string, NotesSource> => {
+  const { review } = actionFiles(directory, id);
+  const sources = new Map<string, NotesSource>();
+  for (const name of existsSync(review) ? readdirSync(review).filter((entry) => entry.endsWith('.json')).toSorted() : []) {
+    let unit: unknown;
+    try {
+      unit = JSON.parse(readFileSync(path.join(review, name), 'utf8'));
+    } catch {
+      // A summary without the link to its notes is still a summary.
+      continue;
+    }
+    for (const entry of isRecord(unit) && Array.isArray(unit['changes']) ? unit['changes'] : []) {
+      if (isRecord(entry) && typeof entry['depName'] === 'string' && isNotesSource(entry['source']) && !sources.has(entry['depName'])) {
+        sources.set(entry['depName'], entry['source']);
+      }
+    }
+  }
+  return sources;
+};
+
 /** The sets an option names, one for each time it is given. */
 const setsOf = (values: string[] | undefined, needsFix: boolean): HeldSet[] => {
   return (values ?? []).map((value) => ({
@@ -167,7 +193,11 @@ const main = (): number => {
       const group = reviewable(directory, session, findAction(session, id));
       const looked = namesToReview(group);
       // Before anything is changed: a file that is refused leaves the session as it was.
-      const summaries = readSummaries(directory, id, [...new Set([group, ...heldOutOf(session, group)].flatMap((action) => action.updates.map((update) => update.depName)))]);
+      const sources = readSources(directory, id);
+      const summaries = readSummaries(directory, id, [...new Set([group, ...heldOutOf(session, group)].flatMap((action) => action.updates.map((update) => update.depName)))]).map((summary) => {
+        const notesSource = sources.get(summary.depName);
+        return notesSource === undefined ? summary : { ...summary, notesSource };
+      });
       const held = holds(group, sets, session.actions);
       const taken = new Set(sets.flatMap(({ names }) => names));
       const withheld = group.updates.filter((update) => taken.has(update.depName)).map((update) => updateKey(update));

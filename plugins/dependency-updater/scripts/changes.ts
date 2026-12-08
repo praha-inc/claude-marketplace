@@ -12,9 +12,9 @@ import { execFile } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { slug } from './shared.ts';
+import { CHANGELOG_FILES, githubRepository, slug } from './shared.ts';
 
-import type { Update } from './shared.ts';
+import type { NotesSource, Update } from './shared.ts';
 
 /** How much is kept of the notes of one release, and of one dependency, in characters. */
 const RELEASE_LIMIT = 12_000;
@@ -51,9 +51,11 @@ export type Changes = {
   file: string | null;
   /** Why there is no file, or what the file leaves out. */
   note: string | null;
+  /** Where the notes were read, for whoever wants to read them there, or null when there are none. */
+  source: NotesSource | null;
 };
 
-type Described = { text: string | null; note: string | null };
+type Described = { text: string | null; note: string | null; source: NotesSource | null };
 
 /**
  * The numbers of the first version in a text, such as `[1, 2, 3]` for `v1.2.3`, `^1.2.3`,
@@ -198,17 +200,6 @@ export const changelogEntries = (changelog: string, from: number[], to: number[]
     .map(({ release }) => release);
 };
 
-/** `owner/name` of a repository on github.com, or null for a source that is elsewhere. */
-export const githubRepository = (sourceUrl: string | null): string | null => {
-  const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:[/#?].*)?$/.exec(sourceUrl ?? '');
-  const [, owner, name] = match ?? [];
-  // A name of dots would lead the request to another path than the one of a repository.
-  if (owner === undefined || name === undefined || /^\.+$/.test(owner) || /^\.+$/.test(name)) {
-    return null;
-  }
-  return `${owner}/${name}`;
-};
-
 const fetchReleases = async (repository: string, from: number[], read: Reader): Promise<Release[]> => {
   const releases: Release[] = [];
   for (let page = 1; page <= PAGE_LIMIT; page += 1) {
@@ -226,11 +217,11 @@ const fetchReleases = async (repository: string, from: number[], read: Reader): 
   return releases;
 };
 
-const fetchChangelog = async (repository: string, read: Reader): Promise<{ text: string; url: string } | null> => {
-  for (const name of ['CHANGELOG.md', 'HISTORY.md', 'History.md', 'CHANGES.md']) {
+const fetchChangelog = async (repository: string, read: Reader): Promise<{ text: string; url: string; name: (typeof CHANGELOG_FILES)[number] } | null> => {
+  for (const name of CHANGELOG_FILES) {
     try {
       const text = await read(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repository}/contents/${name}`]);
-      return { text, url: `https://github.com/${repository}/blob/HEAD/${name}` };
+      return { text, url: `https://github.com/${repository}/blob/HEAD/${name}`, name };
     } catch {
       // The repository has no file of this name.
     }
@@ -270,15 +261,15 @@ const versionsOf = (update: Update): { fromText: string; toText: string; from: n
  */
 export const describeChanges = async (update: Update, read: Reader): Promise<Described> => {
   if (WITHOUT_CHANGES.has(update.updateType)) {
-    return { text: null, note: 'The update leads to no other version.' };
+    return { text: null, note: 'The update leads to no other version.', source: null };
   }
   const { toText, from, to } = versionsOf(update);
   if (from === null || to === null) {
-    return { text: null, note: 'The update names no two versions to read the changes between.' };
+    return { text: null, note: 'The update names no two versions to read the changes between.', source: null };
   }
   const repository = githubRepository(update.sourceUrl);
   if (repository === null) {
-    return { text: null, note: 'Renovate names no repository on github.com as the source of the dependency.' };
+    return { text: null, note: 'Renovate names no repository on github.com as the source of the dependency.', source: null };
   }
 
   try {
@@ -288,7 +279,7 @@ export const describeChanges = async (update: Update, read: Reader): Promise<Des
     const known = new Set(releases.map((release) => (parseVersion(release.tag_name) ?? []).join('.')));
     const entries = changelog === null ? [] : changelogEntries(changelog.text, from, to, changelog.url).filter((entry) => !known.has(entry.tag_name));
     if (releases.length === 0 && entries.length === 0) {
-      return { text: null, note: `https://github.com/${repository} has no release notes and no changelog for the versions between the two.` };
+      return { text: null, note: `https://github.com/${repository} has no release notes and no changelog for the versions between the two.`, source: null };
     }
     const sorted = [...releases, ...entries]
       .map((release) => ({ release, version: parseVersion(release.tag_name) ?? [] }))
@@ -299,10 +290,12 @@ export const describeChanges = async (update: Update, read: Reader): Promise<Des
       ...(entries.length === 0 ? [] : [`Taken from the changelog of the repository, for the versions that have no release notes: ${summarize(entries.map((entry) => entry.tag_name))}.`]),
       ...(omitted.length === 0 ? [] : [`Left out for their size, the notes of: ${summarize(omitted)}.`]),
     ];
-    return { text, note: notes.length === 0 ? null : notes.join(' ') };
+    // Where a reader is sent: the releases when any of them was read, and the changelog when it alone was.
+    const source = 0 < releases.length ? 'releases' : (changelog?.name ?? null);
+    return { text, note: notes.length === 0 ? null : notes.join(' '), source };
   } catch (error) {
     const reason = error instanceof Error ? (error.message.trim().split('\n').at(-1) ?? '') : String(error);
-    return { text: null, note: `The changes could not be read from https://github.com/${repository}: ${reason}` };
+    return { text: null, note: `The changes could not be read from https://github.com/${repository}: ${reason}`, source: null };
   }
 };
 
@@ -360,7 +353,7 @@ export const saveChanges = async (
       const index = next;
       next += 1;
       described[index] = deadline < Date.now()
-        ? { text: null, note: 'The changes were not read: reading those of the other dependencies took too long.' }
+        ? { text: null, note: 'The changes were not read: reading those of the other dependencies took too long.', source: null }
         : await describeChanges(targets[index] as Update, cached);
     }
   };
@@ -368,7 +361,7 @@ export const saveChanges = async (
 
   return targets.map((update, index) => {
     const { fromText, toText } = versionsOf(update);
-    const { text, note } = described[index] as Described;
+    const { text, note, source } = described[index] as Described;
     let file: string | null = null;
     if (text !== null) {
       mkdirSync(directory, { recursive: true });
@@ -381,6 +374,6 @@ export const saveChanges = async (
         '',
       ].join('\n\n'));
     }
-    return { depName: update.depName, from: fromText, to: toText, updateType: update.updateType, file, note };
+    return { depName: update.depName, from: fromText, to: toText, updateType: update.updateType, file, note, source };
   });
 };

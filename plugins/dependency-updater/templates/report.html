@@ -16,7 +16,8 @@
 
   The page                title, repository, number, branch, baseRef, kind, prepared, styles, counts, dependencies
   A count                 impact, label, count
-  A dependency            name, impact, label, versions, types, headline, changes, places, files, sourceUrl
+  A dependency            name, impact, label, versions, types, headline, changes, places, files, sourceUrl,
+                          notesUrl, notesLabel
   A change, a place       text
 #-->
 <!doctype html>
@@ -68,7 +69,7 @@
         </ul>
       </div>
       <!-- end if changes -->
-      <p class="files">{{types}} · {{files}}<!-- if sourceUrl --> · <a href="{{sourceUrl}}" rel="noopener noreferrer">Source</a><!-- end if sourceUrl --></p>
+      <p class="files">{{types}} · {{files}}<!-- if sourceUrl --> · <a href="{{sourceUrl}}" rel="noopener noreferrer">Source</a><!-- end if sourceUrl --><!-- if notesUrl --> · <a href="{{notesUrl}}" rel="noopener noreferrer">{{notesLabel}}</a><!-- end if notesUrl --></p>
     </article>
     <!-- end each dependencies -->
   </section>

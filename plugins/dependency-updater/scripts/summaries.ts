@@ -9,7 +9,7 @@
  * and mentions nobody, and in HTML it is escaped. The one thing it may mark is code,
  * between backticks.
  */
-import { displayTarget, escapeHtml, isRecord, SUMMARY_END, SUMMARY_START, targetKey } from './shared.ts';
+import { displayTarget, escapeHtml, githubRepository, isNotesSource, isRecord, SUMMARY_END, SUMMARY_START, targetKey } from './shared.ts';
 
 import type { Impact, Summary, Update } from './shared.ts';
 
@@ -89,6 +89,7 @@ export const summariesOf = (value: unknown, updates: Update[]): Summary[] => {
       changes: texts(entry['changes'], LIMITS.changes),
       places: texts(entry['places'], LIMITS.places),
       targets,
+      ...(isNotesSource(entry['notesSource']) ? { notesSource: entry['notesSource'] } : {}),
     });
   }
   return summaries;
@@ -227,8 +228,28 @@ export const targetNames = (updates: Update[], depName: string): string => {
 };
 
 /**
- * The part of a description that summarises its updates: a line for each dependency, and
- * the link to the page of the pull request when there is one. Nothing when no update is summarised.
+ * The link to the notes a summary was written from: the releases of the repository of its
+ * dependency, or its changelog. The address is made here, of the repository Renovate names
+ * as the source and of one of a few names, so that it leads to github.com and nowhere else
+ * whatever a session holds. Null when no notes were read, or the source is not on GitHub.
+ */
+export const notesLink = (updates: Update[], summary: Summary | undefined): { url: string; label: string } | null => {
+  const repository = updates
+    .filter((update) => update.depName === summary?.depName)
+    .map((update) => githubRepository(update.sourceUrl))
+    .find((candidate) => candidate !== null);
+  if (summary?.notesSource === undefined || repository === undefined) {
+    return null;
+  }
+  return summary.notesSource === 'releases'
+    ? { url: `https://github.com/${repository}/releases`, label: 'Releases' }
+    : { url: `https://github.com/${repository}/blob/HEAD/${summary.notesSource}`, label: summary.notesSource };
+};
+
+/**
+ * The part of a description that summarises its updates: a line for each dependency, with
+ * the link to the notes it was summarised from, and the link to the page of the pull
+ * request when there is one. Nothing when no update is summarised.
  */
 export const summaryBlock = (updates: Update[], summaries: Summary[], report: string | null): string => {
   if (summaries.length === 0) {
@@ -241,7 +262,8 @@ export const summaryBlock = (updates: Update[], summaries: Summary[], report: st
       return `- ${name}: no summary, its release notes were not read in this run.`;
     }
     const label = summary.impact === 'none' ? '' : `**${IMPACT_LABELS[summary.impact]}.** `;
-    return `- ${name}: ${label}${toMarkdown(summary.headline)}`;
+    const notes = notesLink(updates, summary);
+    return `- ${name}: ${label}${toMarkdown(summary.headline)}${notes === null ? '' : ` [${notes.label}](${notes.url})`}`;
   });
   return [
     SUMMARY_START,

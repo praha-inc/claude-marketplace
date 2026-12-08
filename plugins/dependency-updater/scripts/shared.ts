@@ -37,6 +37,15 @@ export type Update = {
  */
 export type Impact = 'affected' | 'breaking' | 'none' | 'unknown';
 
+/** The names a repository keeps its changelog under, at its root, in the order they are looked for. */
+export const CHANGELOG_FILES = ['CHANGELOG.md', 'HISTORY.md', 'History.md', 'CHANGES.md'] as const;
+
+/**
+ * Where the maintainers of a dependency wrote what changed between two versions: the
+ * releases of its repository on GitHub, or the changelog at the root of that repository.
+ */
+export type NotesSource = 'releases' | (typeof CHANGELOG_FILES)[number];
+
 /**
  * What an update of a dependency changes, for the person who reads its pull request: a line
  * for the description, and the points and places the page of the pull request shows.
@@ -56,6 +65,12 @@ export type Summary = {
   places: string[];
   /** The versions the summary describes, as `targetKey` writes them. One of another version says nothing about an update. */
   targets: string[];
+  /**
+   * Where the notes the summary was written from were read, which is what a reader is sent
+   * to. review.ts sets it from what units.ts read, and never from what a summary says.
+   * Absent when no notes were found.
+   */
+  notesSource?: NotesSource;
 };
 
 /**
@@ -467,6 +482,21 @@ export const describeChange = (update: Update, mark: (version: string) => string
  * by it among the artifacts of the run.
  */
 export const reportName = (id: string): string => `dependency-updates-${id}.html`;
+
+export const isNotesSource = (value: unknown): value is NotesSource => {
+  return value === 'releases' || (CHANGELOG_FILES as readonly unknown[]).includes(value);
+};
+
+/** `owner/name` of a repository on github.com, or null for a source that is elsewhere. */
+export const githubRepository = (sourceUrl: string | null): string | null => {
+  const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:[/#?].*)?$/.exec(sourceUrl ?? '');
+  const [, owner, name] = match ?? [];
+  // A name of dots would lead the request to another path than the one of a repository.
+  if (owner === undefined || name === undefined || /^\.+$/.test(owner) || /^\.+$/.test(name)) {
+    return null;
+  }
+  return `${owner}/${name}`;
+};
 
 /** Text as HTML shows it: with the characters that would be read as markup written out. */
 export const escapeHtml = (text: string): string => {

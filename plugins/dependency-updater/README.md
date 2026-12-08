@@ -529,6 +529,7 @@ Only updates that are new to a group are reviewed, so the first run looks at all
 A group can hold dozens of updates, and its table says where each one goes and not what it brings. So the review writes a summary of every update it looks at, from the release notes between the two versions and from what it found in your repository:
 
 - **In the description of the pull request**, one line for each dependency: what the update brings, as it bears on your repository. The ones that need your attention come first.
+- **With each of them, a link to the notes it was written from**: the releases of the dependency on GitHub, or its changelog (`CHANGELOG.md`, `HISTORY.md` or `CHANGES.md` at the root of its repository) where it publishes no releases for these versions. It is the place the review read, so that you can check a line against it. A dependency whose notes were not found, or whose source is not on GitHub, has no such link.
 - **On a page of the pull request**, the rest: the changes between the two versions, those that break code first, and for an update your code has to follow, each place in your repository with what has to change there. Each pull request has a page of its own, with its updates and no others.
 
 Each update is marked with one of four words, which say how its changes bear on your repository:
@@ -548,6 +549,7 @@ A summary is a reading of text that others wrote, so it is handled as text and n
 
 - The `reviewer` agent writes it, and has no tool to change anything. Claude copies it into a file, and `review.ts` takes from that file only what a summary is: a dependency of the group, one of the four marks, and sentences up to a length.
 - In a description, a summary links nothing, mentions nobody and refers to no issue, whatever it says: what GitHub would turn into a link is taken apart. It cannot write one of this plugin's markers either.
+- The link to the notes is not part of a summary. The scripts make it, of the repository Renovate names as the source of the dependency and of where they read its notes, so it leads to that repository on github.com and nowhere else, whatever the agent or the session says.
 - The page is written in a job of its own, after the one Claude ran in, from the template, with every text escaped. It loads nothing and runs nothing, and says so to the browser with a content security policy, so it is safe to open whatever the release notes of a dependency said.
 - Nothing is decided from a summary. What is held back, and what may merge on its own, is decided as before.
 

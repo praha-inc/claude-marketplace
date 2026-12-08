@@ -31,7 +31,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { describeChange, errorMessage, isUpdate, readSession, reportName, setOutput } from './shared.ts';
-import { boundSummaries, dependencyNames, IMPACT_LABELS, IMPACTS, toHtml } from './summaries.ts';
+import { boundSummaries, dependencyNames, IMPACT_LABELS, IMPACTS, notesLink, toHtml } from './summaries.ts';
 import { fill, html } from './template.ts';
 
 import type { Impact, OpenAction, Session, Summary, Update } from './shared.ts';
@@ -67,6 +67,7 @@ const dependency = (depName: string, updates: Update[], summary: Summary | undef
   const own = updates.filter((update) => update.depName === depName);
   const impact: Impact = summary?.impact ?? 'unknown';
   const list = (texts: string[]): Values[] => texts.map((text) => ({ text: html(toHtml(text)) }));
+  const notes = notesLink(updates, summary);
   return {
     name: depName,
     impact,
@@ -78,6 +79,8 @@ const dependency = (depName: string, updates: Update[], summary: Summary | undef
     places: list(summary?.places ?? []),
     files: distinct(own.map((update) => update.packageFile)).join(', '),
     sourceUrl: sourceOf(own),
+    notesUrl: notes?.url ?? '',
+    notesLabel: notes?.label ?? '',
   };
 };
 

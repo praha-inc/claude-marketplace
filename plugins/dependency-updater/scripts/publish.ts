@@ -400,8 +400,9 @@ const renderBody = (marker: Marker, notes: string, summary: string): string => {
 
   return [
     introduction,
-    ['| Package | Change | Type | File |', '|---|---|---|---|', ...rows].join('\n'),
+    // Before the table: what a reader comes for, and the link to the page, which a long table would push out of sight.
     ...(summary === '' ? [] : [summary]),
+    ['| Package | Change | Type | File |', '|---|---|---|---|', ...rows].join('\n'),
     ...(notes === '' ? [] : [notes]),
     `${FOOTER_START} from the Renovate configuration of this repository. ${footer}</sub>`,
     '',

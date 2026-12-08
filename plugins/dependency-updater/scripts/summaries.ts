@@ -247,9 +247,10 @@ export const notesLink = (updates: Update[], summary: Summary | undefined): { ur
 };
 
 /**
- * The part of a description that summarises its updates: a line for each dependency, with
- * the link to the notes it was summarised from, and the link to the page of the pull
- * request when there is one. Nothing when no update is summarised.
+ * The part of a description that summarises its updates: the link to the page of the pull
+ * request when there is one, first and in bold, where a reader finds it, then a line for
+ * each dependency, with the link to the notes it was summarised from. Nothing when no
+ * update is summarised.
  */
 export const summaryBlock = (updates: Update[], summaries: Summary[], report: string | null): string => {
   if (summaries.length === 0) {
@@ -268,11 +269,9 @@ export const summaryBlock = (updates: Update[], summaries: Summary[], report: st
   return [
     SUMMARY_START,
     '### What changes',
+    ...(report === null ? [] : [`**[Open the details of each update](${report})**: what changed between the versions, and where it bears on this repository. The page is kept as long as the artifacts of the workflow run.`]),
     lines.join('\n'),
-    [
-      ...(report === null ? [] : [`[Details of each update](${report}), kept as long as the artifacts of the workflow run.`]),
-      '<sub>Summarised by Claude from the release notes of each dependency, and not checked by anyone: read the notes before relying on a line.</sub>',
-    ].join('\n\n'),
+    '<sub>Summarised by Claude from the release notes of each dependency, and not checked by anyone: read the notes before relying on a line.</sub>',
     SUMMARY_END,
   ].join('\n\n');
 };

@@ -395,7 +395,7 @@ export const summaryBlockOf = (body: string): string => {
  * starts from for an update that was held back until the code is changed.
  */
 export const notesOf = (body: string): string => {
-  // Without the summary of the updates, which stands between the table and the notes and is written anew.
+  // Without the summary of the updates, which is written anew: it stands before the table, and after it in a description from before that.
   const whole = body.replaceAll('\r\n', '\n');
   const block = summaryBlockOf(whole);
   const text = block === '' ? whole : whole.replace(block, () => '');

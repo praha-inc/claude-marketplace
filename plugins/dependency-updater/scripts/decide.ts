@@ -30,6 +30,7 @@ import {
   readSession,
   writeSession,
 } from './shared.ts';
+import { carriedSummaries } from './summaries.ts';
 
 import type { Action, Session, SessionPullRequest, Update } from './shared.ts';
 
@@ -85,12 +86,16 @@ const isolate = (session: Session, { marker }: SessionPullRequest, names: string
     const [first] = updates as [Update, ...Update[]];
     const shared = 1 < plain.filter((name) => name === isolatedBranch(marker.branch, first)).length;
     const branch = isolatedBranch(marker.branch, first, shared);
-    actions.push(isolatedAction(
-      nextActionId([...session.actions, ...actions]),
-      marker,
-      branch === marker.branch ? `${branch}-isolated` : branch,
-      updates,
-    ));
+    actions.push({
+      ...isolatedAction(
+        nextActionId([...session.actions, ...actions]),
+        marker,
+        branch === marker.branch ? `${branch}-isolated` : branch,
+        updates,
+      ),
+      // What the review of the group said the update changes goes with it.
+      summaries: carriedSummaries(marker.summaries, updates),
+    });
   }
   return actions;
 };

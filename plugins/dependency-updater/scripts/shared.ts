@@ -29,6 +29,36 @@ export type Update = {
 };
 
 /**
+ * How the changes of a dependency between two versions bear on the repository, as the review
+ * found it: `affected` when a change its release notes name applies to a place in the
+ * repository, `breaking` when they name changes that break code and none of them was found
+ * to apply, `none` when they name no such change, and `unknown` when there were no notes or
+ * nobody read them.
+ */
+export type Impact = 'affected' | 'breaking' | 'none' | 'unknown';
+
+/**
+ * What an update of a dependency changes, for the person who reads its pull request: a line
+ * for the description, and the points and places the page of the run shows.
+ *
+ * The text comes from a reading of release notes, which people outside the repository wrote.
+ * It is shown and never acted on, and summaries.ts decides how it is written into Markdown
+ * and HTML. Read the summaries of a session or of a marker with `summariesOf` of that file,
+ * and never as they are.
+ */
+export type Summary = {
+  depName: string;
+  impact: Impact;
+  headline: string;
+  /** What changed between the two versions, the changes that break code first. */
+  changes: string[];
+  /** For `affected`: where the repository uses what changed, and what has to change there. */
+  places: string[];
+  /** The versions the summary describes, as `targetKey` writes them. One of another version says nothing about an update. */
+  targets: string[];
+};
+
+/**
  * `group` holds the updates Renovate puts on one branch. `isolated` holds one dependency
  * that was taken out of a group: because it broke the checks of the group, together with
  * the changes that make it pass, or because the review of the group held it back for a
@@ -57,6 +87,8 @@ export type Marker = {
    * checks pass. One that is held for another reason waits for a decision.
    */
   needsFix?: boolean;
+  /** What the updates change, as their review summarised it. Kept here so that a later run can show it again without a second review. */
+  summaries?: Summary[];
 };
 
 /** The look each update of a group gets before it is applied, which review.ts records. */
@@ -106,6 +138,8 @@ export type OpenAction = ActionBase & {
   held?: boolean;
   /** For a held pull request: the code of the repository has to change with the update, and nothing else holds it. */
   needsFix?: boolean;
+  /** What the updates change: carried over from the pull request that is rebuilt, and recorded by review.ts for the updates it looked at. */
+  summaries?: Summary[];
 };
 
 /** Add a commit to the branch of an isolated pull request. */
@@ -326,6 +360,17 @@ export const decodeMarker = (body: string): Marker | null => {
 /** The line the description ends on, before the marker. What a person or the `fix` skill wrote stands above it. */
 export const FOOTER_START = '---\n<sub>Created by dependency-updater';
 
+/** What stands around the part of a description that summarises its updates, which publish.ts writes anew each time. */
+export const SUMMARY_START = '<!-- dependency-updater:summary -->';
+export const SUMMARY_END = '<!-- /dependency-updater:summary -->';
+
+/** The part of a description that summarises its updates, with what stands around it, or nothing. */
+export const summaryBlockOf = (body: string): string => {
+  const start = body.indexOf(SUMMARY_START);
+  const end = body.indexOf(SUMMARY_END, start + 1);
+  return start === -1 || end === -1 ? '' : body.slice(start, end + SUMMARY_END.length);
+};
+
 /**
  * The notes in a description publish.ts rendered: what stands between the table of the
  * updates and the footer. They are kept when the pull request is rebuilt, because nothing
@@ -333,7 +378,10 @@ export const FOOTER_START = '---\n<sub>Created by dependency-updater';
  * starts from for an update that was held back until the code is changed.
  */
 export const notesOf = (body: string): string => {
-  const text = body.replaceAll('\r\n', '\n');
+  // Without the summary of the updates, which stands between the table and the notes and is written anew.
+  const whole = body.replaceAll('\r\n', '\n');
+  const block = summaryBlockOf(whole);
+  const text = block === '' ? whole : whole.replace(block, () => '');
   const end = text.lastIndexOf(`\n\n${FOOTER_START}`);
   const lines = end === -1 ? [] : text.slice(0, end).split('\n');
   const table = lines.findIndex((line) => line.startsWith('|'));
@@ -459,11 +507,11 @@ export const ghJson = <T>(args: string[]): T => {
 };
 
 /** `owner/name` of the repository of the current directory, and its default branch. */
-export const currentRepository = (): { name: string; defaultBranch: string } => {
-  const repository = ghJson<{ nameWithOwner: string; defaultBranchRef: { name: string } | null }>(
-    ['repo', 'view', '--json', 'nameWithOwner,defaultBranchRef'],
+export const currentRepository = (): { name: string; defaultBranch: string; url: string } => {
+  const repository = ghJson<{ nameWithOwner: string; url: string; defaultBranchRef: { name: string } | null }>(
+    ['repo', 'view', '--json', 'nameWithOwner,url,defaultBranchRef'],
   );
-  return { name: repository.nameWithOwner, defaultBranch: repository.defaultBranchRef?.name ?? 'main' };
+  return { name: repository.nameWithOwner, defaultBranch: repository.defaultBranchRef?.name ?? 'main', url: repository.url };
 };
 
 /** Who opened a pull request, as `gh` reports it, or null when the account is gone. */
@@ -898,7 +946,7 @@ export const nextActionId = (actions: Action[]): string => {
 };
 
 /** The files of an action in the directory of a session. */
-export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; carried: string; notes: string; review: string; changes: string; worktree: string } => {
+export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; carried: string; notes: string; review: string; summaries: string; changes: string; worktree: string } => {
   return {
     patch: path.join(directory, `${id}.patch`),
     fixPatch: path.join(directory, `${id}.fix.patch`),
@@ -907,6 +955,8 @@ export const actionFiles = (directory: string, id: string): { patch: string; fix
     notes: path.join(directory, `${id}.notes.md`),
     // The directory of what the review of a group is given: a file for each unit of it, with the updates to look at.
     review: path.join(directory, `${id}.review`),
+    // The directory of what the review of a group found each update to change: a file for each unit, which review.ts reads.
+    summaries: path.join(directory, `${id}.summaries`),
     // The directory of what changed in the dependencies the review looks at, as their maintainers describe it.
     changes: path.join(directory, `${id}.changes`),
     worktree: path.join(directory, 'worktrees', id),

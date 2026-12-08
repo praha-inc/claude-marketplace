@@ -1,7 +1,8 @@
 /**
  * Takes the units the review of a group is split into, checks them, and writes the file
  * each unit is given: its updates, what changed in them between the two versions, and the
- * other updates of the group in a few words.
+ * other updates of the group in a few words. It also names, for each unit, the file that
+ * the summaries of its updates are written to once the unit is reviewed.
  *
  * Usage: node units.ts <session directory> <action> --unit <dependency>[,<dependency>]... [--unit ...]...
  *
@@ -95,13 +96,17 @@ const main = async (): Promise<number> => {
 
     rmSync(files.review, { recursive: true, force: true });
     mkdirSync(files.review, { recursive: true });
+    // What an earlier split of the review wrote down is of other units.
+    rmSync(files.summaries, { recursive: true, force: true });
+    mkdirSync(files.summaries, { recursive: true });
     const warnings: string[] = [];
     const reviews = units.map((unit, index) => {
       const own = new Set(unit);
       const updates = action.updates.filter((update) => own.has(update.depName));
       const breaking = unit.filter((name) => updates.some((update) => update.depName === name && canBreak(update)));
       const [first = ''] = unit;
-      const file = path.join(files.review, `${String(index + 1).padStart(2, '0')}-${slug(first)}.json`);
+      const name = `${String(index + 1).padStart(2, '0')}-${slug(first)}.json`;
+      const file = path.join(files.review, name);
       // Looked at closely as a whole: a reviewer is not told which of its dependencies to read less of.
       const closely = 0 < breaking.length;
       if (closely && breaking.length < unit.length && 5 < unit.length) {
@@ -120,7 +125,8 @@ const main = async (): Promise<number> => {
         })),
         changes: typeof changes === 'string' ? changes : changes.filter((entry) => own.has(entry.depName)),
       }, null, 2)}\n`);
-      return { file, dependencies: unit, closely };
+      // Where whoever reads the report of the unit writes down what it says each update changes, for review.ts to record.
+      return { file, summaryFile: path.join(files.summaries, name), dependencies: unit, closely };
     });
 
     process.stdout.write(`${JSON.stringify({ action: id, reviews, ...(warnings.length === 0 ? {} : { warnings }) }, null, 2)}\n`);

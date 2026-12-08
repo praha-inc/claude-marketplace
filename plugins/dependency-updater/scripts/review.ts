@@ -22,8 +22,16 @@
  * It can be run again for the same group until its updates are verified, to hold a
  * dependency that only showed a problem while it was applied. What was changed in the
  * worktree for that dependency has to be set back by whoever changed it.
+ *
+ * It also records what the review found each update to change, from the files units.ts
+ * named for the units (`summaryFile`). Each is JSON with a list `summaries`, and an entry of
+ * it has the `depName`, the `impact` (`affected`, `breaking`, `none` or `unknown`), a
+ * `headline` of one sentence, and optionally `changes` and `places`, each a list of
+ * sentences. A summary is shown with its update, in the description of the pull request and
+ * on the page of the run, and decides nothing. A file that cannot be read as that is
+ * refused, with what is wrong in it. An update without a summary is shown without one.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -33,13 +41,15 @@ import {
   findAction,
   isolatedAction,
   isolatedBranch,
+  namesToReview,
   nextActionId,
   removeWorktree,
   updateKey,
   updateSession,
 } from './shared.ts';
+import { boundSummaries, parseSummaries } from './summaries.ts';
 
-import type { Action, OpenAction, Session, Update } from './shared.ts';
+import type { Action, OpenAction, Session, Summary, Update } from './shared.ts';
 
 const USAGE = 'Usage: node review.ts <session directory> <action> [--hold <dependency>[,<dependency>]...]... [--fix <dependency>[,<dependency>]...]...';
 
@@ -95,6 +105,39 @@ const holds = (group: OpenAction, sets: HeldSet[], taken: Action[]): OpenAction[
   return actions;
 };
 
+/** The actions that hold what the review of a group took out of it. */
+const heldOutOf = (session: Session, group: OpenAction): OpenAction[] => {
+  const withheld = new Set(group.withheld);
+  return session.actions.filter((action): action is OpenAction => {
+    return action.type === 'open' && action.kind === 'isolated' && action.held === true && action.updates.every((update) => withheld.has(updateKey(update)));
+  });
+};
+
+/**
+ * What the review wrote down about the updates of a group, from the files of its units.
+ * `names` are the dependencies a summary may be about.
+ */
+const readSummaries = (directory: string, id: string, names: string[]): Omit<Summary, 'targets'>[] => {
+  const { summaries: source } = actionFiles(directory, id);
+  const summaries: Omit<Summary, 'targets'>[] = [];
+  const problems: string[] = [];
+  for (const name of existsSync(source) ? readdirSync(source).filter((entry) => entry.endsWith('.json')).toSorted() : []) {
+    const read = parseSummaries(readFileSync(path.join(source, name), 'utf8'), names, name);
+    problems.push(...read.problems);
+    for (const summary of read.summaries) {
+      if (summaries.some((other) => other.depName === summary.depName)) {
+        problems.push(`${name}: "${summary.depName}" is summarised in another file as well.`);
+      } else {
+        summaries.push(summary);
+      }
+    }
+  }
+  if (0 < problems.length) {
+    throw new Error(['The summaries of the updates cannot be recorded as they are written. Correct the files and run this again:', ...problems].join('\n'));
+  }
+  return summaries;
+};
+
 /** The sets an option names, one for each time it is given. */
 const setsOf = (values: string[] | undefined, needsFix: boolean): HeldSet[] => {
   return (values ?? []).map((value) => ({
@@ -122,6 +165,9 @@ const main = (): number => {
     // Read and written as one step: actions of the session may be ending at the same time.
     const result = updateSession(directory, (session) => {
       const group = reviewable(directory, session, findAction(session, id));
+      const looked = namesToReview(group);
+      // Before anything is changed: a file that is refused leaves the session as it was.
+      const summaries = readSummaries(directory, id, [...new Set([group, ...heldOutOf(session, group)].flatMap((action) => action.updates.map((update) => update.depName)))]);
       const held = holds(group, sets, session.actions);
       const taken = new Set(sets.flatMap(({ names }) => names));
       const withheld = group.updates.filter((update) => taken.has(update.depName)).map((update) => updateKey(update));
@@ -129,6 +175,12 @@ const main = (): number => {
       group.withheld = [...(group.withheld ?? []), ...withheld];
       group.review = { done: true, pending: (group.review?.pending ?? []).filter((key) => !group.withheld?.includes(key)) };
       session.actions.push(...held);
+      // Each summary goes where its update went. What a pull request that is rebuilt kept stays for the updates nobody looked at again.
+      const out = heldOutOf(session, group);
+      for (const action of [group, ...out]) {
+        action.summaries = boundSummaries([...summaries, ...(action.summaries ?? [])], action.updates);
+      }
+      const unheld = summaries.filter((summary) => summary.impact === 'affected' && !out.some((action) => action.updates.some((update) => update.depName === summary.depName)));
 
       // A group with nothing left is not built. An open pull request of it holds what is now
       // held back, so it is closed, as the next run would close it.
@@ -167,6 +219,12 @@ const main = (): number => {
           // What is written here is the description of the pull request: why the update is held back.
           notesFile: actionFiles(directory, action.id).notes,
         })),
+        summaries: {
+          recorded: summaries.map((summary) => summary.depName),
+          // The dependencies that were looked at and are shown without a summary.
+          missing: looked.filter((name) => !summaries.some((summary) => summary.depName === name)),
+          ...(unheld.length === 0 ? {} : { warnings: unheld.map((summary) => `"${summary.depName}" is summarised as affected, and is not held back. Run this again: with --fix for it alone to hold it back, or with no option once its summary is corrected.`) }),
+        },
         pendingActions: session.actions.filter((action) => action.status === 'pending').map((action) => action.id),
       };
     });

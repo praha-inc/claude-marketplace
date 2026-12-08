@@ -4,7 +4,7 @@
  * changes anything on GitHub, and it runs no code of the repository or of its dependencies,
  * so it can run in a job of its own that holds the token to write with.
  *
- * Usage: node publish.ts <session directory> [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>]
+ * Usage: node publish.ts <session directory> [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>] [--report <address>]
  *
  * - `--pull-request` names the pull request whose failed checks a `fix` session deals with.
  *   It is required for a `fix` session, and a session of the other kind is refused with it.
@@ -12,6 +12,10 @@
  *   would be done. Nothing is pushed and nothing on GitHub is changed.
  * - `--no-automerge` keeps every pull request of the session from merging on its own.
  * - `--base` names the base branch, when it is not the default branch of the repository.
+ * - `--report` is the address of the artifact a workflow uploaded the page of report.ts as.
+ *   Each pull request with a summary of its updates links to it. Only an artifact of a
+ *   workflow run of this repository is taken, and an empty value is the same as none, so
+ *   that a workflow can pass on the output of a step that did not run.
  *
  * In a workflow, the step gets the output `update-needed`: `true` when a `fix` session took
  * a dependency out of its group, which the `update` skill then has to rebuild without it,
@@ -56,14 +60,16 @@ import {
   run,
   setOutput,
   slug,
+  summaryBlockOf,
   tokenAccount,
   updateKey,
   withMarker,
   withSemanticPrefix,
 } from './shared.ts';
+import { boundSummaries, fittingSummaries, summaryBlock } from './summaries.ts';
 import { changesVersionsOnly, versionsIn } from './version-change.ts';
 
-import type { Action, Author, CloseAction, CommentAction, FixAction, Marker, OpenAction, RebaseAction, RerunAction, Session, Update } from './shared.ts';
+import type { Action, Author, CloseAction, CommentAction, FixAction, Marker, OpenAction, RebaseAction, RerunAction, Session, Summary, Update } from './shared.ts';
 import type { Expected } from './version-change.ts';
 
 /** The names of the lock files a commit that only updates dependencies may change. */
@@ -139,6 +145,8 @@ type Context = {
   automerge: boolean;
   /** The account the token acts as, which opens the pull requests of this plugin. */
   publisher: string;
+  /** The address of the page that shows what the updates of this session change, or null when there is none. */
+  report: string | null;
 };
 
 const PULL_REQUEST_FIELDS = 'id,number,url,state,title,body,author,headRefName,headRefOid,baseRefName,isCrossRepository,autoMergeRequest';
@@ -367,7 +375,11 @@ const describeChange = (update: Update): string => {
     : `\`${short(update.currentDigest)}\` → \`${short(update.newDigest)}\``;
 };
 
-const renderBody = (marker: Marker, notes: string): string => {
+/**
+ * The description of a pull request. `summary` is the part that says what its updates
+ * change, as summaries.ts writes it, and `notes` what was found out about them.
+ */
+const renderBody = (marker: Marker, notes: string, summary: string): string => {
   const rows = marker.updates.map((update) => {
     const name = update.sourceUrl === null ? update.depName : `[${update.depName}](${update.sourceUrl})`;
     return `| ${name} | ${describeChange(update)} | ${update.updateType} | \`${update.packageFile}\` |`;
@@ -397,6 +409,7 @@ const renderBody = (marker: Marker, notes: string): string => {
   return [
     introduction,
     ['| Package | Change | Type | File |', '|---|---|---|---|', ...rows].join('\n'),
+    ...(summary === '' ? [] : [summary]),
     ...(notes === '' ? [] : [notes]),
     `${FOOTER_START} from the Renovate configuration of this repository. ${footer}</sub>`,
     '',
@@ -658,7 +671,14 @@ const open = (context: Context, action: OpenAction): Outcome => {
     ...(needsFix ? { needsFix: true } : {}),
   };
   const notes = readNotes(context, action.id) || (existing === null ? '' : notesOf(existing.body));
-  const body = withMarker(renderBody(marker, notes), marker);
+  // What the updates change, as the session says their review found it. The description
+  // shows a line for each, and the marker keeps the rest for the run that rebuilds this.
+  const summaries = boundSummaries(action.summaries, updates);
+  const describe = (kept: Summary[]): string => {
+    const whole: Marker = { ...marker, ...(kept.length === 0 ? {} : { summaries: kept }) };
+    return withMarker(renderBody(whole, notes, summaryBlock(updates, summaries, context.report)), whole);
+  };
+  const body = describe(fittingSummaries(summaries, describe));
   let pullRequest: PullRequest;
   if (existing === null) {
     const url = recorded(branch, head, current, () => {
@@ -698,7 +718,7 @@ const open = (context: Context, action: OpenAction): Outcome => {
 const waitingBody = (pullRequest: PullRequest, marker: Marker, head: string): string => {
   const next: Marker = { ...marker, head, automerge: false };
   return marker.kind === 'isolated' && marker.automerge
-    ? withMarker(renderBody(next, notesOf(pullRequest.body)), next)
+    ? withMarker(renderBody(next, notesOf(pullRequest.body), summaryBlockOf(pullRequest.body)), next)
     : withMarker(pullRequest.body, { ...marker, head });
 };
 
@@ -908,6 +928,7 @@ const main = (): number => {
       'no-automerge': { type: 'boolean', default: false },
       'base': { type: 'string' },
       'pull-request': { type: 'string' },
+      'report': { type: 'string' },
     },
     allowPositionals: true,
   });
@@ -915,7 +936,7 @@ const main = (): number => {
 
   try {
     if (target === undefined) {
-      throw new Error('Usage: node publish.ts <session directory> [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>]');
+      throw new Error('Usage: node publish.ts <session directory> [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>] [--report <address>]');
     }
     const directory = path.resolve(target);
     const session = readSession(directory);
@@ -923,6 +944,11 @@ const main = (): number => {
     const repository = currentRepository();
     if (repository.name !== session.repository) {
       throw new Error(`The session is of ${session.repository}, but this directory is a clone of ${repository.name}.`);
+    }
+    // Not any address: it is written into descriptions as the place to read about the updates.
+    const report = values.report === undefined || values.report === '' ? null : values.report;
+    if (report !== null && !(report.startsWith(`${repository.url}/actions/runs/`) && /^\/actions\/runs\/\d+\/artifacts\/\d+$/.test(report.slice(repository.url.length)))) {
+      throw new Error(`--report takes the address of an artifact of a workflow run of this repository, such as ${repository.url}/actions/runs/1/artifacts/2, and "${report}" is not one.`);
     }
     if (run('git', ['config', 'user.name']).stdout.trim() === '' || run('git', ['config', 'user.email']).stdout.trim() === '') {
       throw new Error('git has no user.name or user.email to commit with. Set both, for example to the identity of the GitHub App that pushes.');
@@ -979,6 +1005,7 @@ const main = (): number => {
       automerge: !values['no-automerge'],
       about,
       publisher,
+      report,
     };
     if (run('git', ['cat-file', '-e', `${session.baseSha}^{commit}`]).status !== 0) {
       throw new Error(`The commit ${session.baseSha} the session began on is not in this clone. Fetch the whole history of ${session.baseRef}.`);

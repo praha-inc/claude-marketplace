@@ -51,7 +51,13 @@ const kindOf = (action: OpenAction): string => {
     return action.automerge ? 'Group, merges on its own once its checks pass' : 'Group, does not merge on its own';
   }
   if (action.held === true) {
-    return action.needsFix === true ? 'Held back until the code of the repository is changed' : 'Held back for a person to decide';
+    if (action.needsFix !== true) {
+      return 'Held back for a person to decide';
+    }
+    // A pull request that is rebuilt after its fix was pushed says what the fix changed, and so that it is made.
+    return investigationOf(action.investigation)?.kind === 'fix'
+      ? 'Held back until the code of the repository was changed, which a fix has done'
+      : 'Held back until the code of the repository is changed';
   }
   return 'Taken out of its group';
 };

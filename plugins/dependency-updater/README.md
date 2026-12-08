@@ -344,7 +344,7 @@ For an update that broke the checks, or that the `fix` skill changed your code f
 
 It is shown in three places, with the same parts in each:
 
-- **In the description of the pull request**, after the summary of its update and before the table. A fix that is pushed to a pull request that was held back replaces what the description said with what was changed.
+- **In the description of the pull request**, after the summary of its update and before the table. A fix that is pushed to a pull request that was held back replaces what the description said with what was changed, and its first sentence then says that the change is made.
 - **In the comment** the `fix` skill leaves when it pushes that fix.
 - **On the page of the pull request**, as its first section, before the updates. A page is written when a pull request is opened or rebuilt, so a fix that is pushed to one later is in the description and the comment, and on the page from the next time the pull request is rebuilt.
 

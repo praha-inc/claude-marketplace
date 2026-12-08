@@ -393,8 +393,13 @@ const renderBody = (marker: Marker, notes: string, summary: string): string => {
     const toFix = several
       ? 'These updates were held back when the updates of their group were reviewed, because the code of this repository has to change with them: what was found is below. The `fix` skill of this plugin makes that change in a commit of its own, where it is set up to run, for a person to review.'
       : 'This update was held back when the updates of its group were reviewed, because the code of this repository has to change with it: what was found is below. The `fix` skill of this plugin makes that change in a commit of its own, where it is set up to run, for a person to review.';
+    // Once that change is made, the description says what it was, and no longer that it is to come.
+    const wasFixed = several
+      ? 'These updates were held back when the updates of their group were reviewed, because the code of this repository has to change with them. The `fix` skill of this plugin made that change in a commit of its own, for a person to review: what broke and what was changed is below.'
+      : 'This update was held back when the updates of its group were reviewed, because the code of this repository has to change with it. The `fix` skill of this plugin made that change in a commit of its own, for a person to review: what broke and what was changed is below.';
+    const waitsForChange = investigationOf(marker.investigation)?.kind === 'fix' ? wasFixed : toFix;
     introduction = marker.held === true
-      ? `${marker.needsFix === true ? toFix : heldBack} ${merging} It is not moved to newer versions.`
+      ? `${marker.needsFix === true ? waitsForChange : heldBack} ${merging} It is not moved to newer versions.`
       : `This update did not pass the checks together with the other updates of its group, so it was taken out of the group. ${merging} It is not moved to newer versions.`;
   }
   const investigation = investigationBlock(investigationOf(marker.investigation));

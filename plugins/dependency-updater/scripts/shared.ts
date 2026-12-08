@@ -656,10 +656,13 @@ export const readSession = (directory: string): Session => {
   if (!isRecord(value) || value['tool'] !== 'dependency-updater' || value['version'] !== 1 || !Array.isArray(value['actions'])) {
     throw new Error(`${sessionFile(directory)} is not a session of dependency-updater.`);
   }
+  // The files of an action, and the page of its pull request, are named by its id.
+  const ids = new Set<string>();
   for (const action of value['actions']) {
-    if (!isRecord(action) || typeof action['id'] !== 'string' || !ACTION_ID.test(action['id'])) {
-      throw new Error(`${sessionFile(directory)} holds an action without a valid id.`);
+    if (!isRecord(action) || typeof action['id'] !== 'string' || !ACTION_ID.test(action['id']) || ids.has(action['id'])) {
+      throw new Error(`${sessionFile(directory)} holds an action without a valid id of its own.`);
     }
+    ids.add(action['id']);
   }
   return value as Session;
 };

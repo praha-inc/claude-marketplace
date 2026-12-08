@@ -181,6 +181,12 @@ const main = (): number => {
         action.summaries = boundSummaries([...summaries, ...(action.summaries ?? [])], action.updates);
       }
       const unheld = summaries.filter((summary) => summary.impact === 'affected' && !out.some((action) => action.updates.some((update) => update.depName === summary.depName)));
+      const missing = looked.filter((name) => !summaries.some((summary) => summary.depName === name));
+      const warnings = [
+        ...unheld.map((summary) => `"${summary.depName}" is summarised as affected, and is not held back. Run this again: with --fix for it alone to hold it back, or with no option once its summary is corrected.`),
+        // A file that was never written looks the same as a report without summaries, and only whoever read the reports can tell.
+        ...(missing.length === 0 ? [] : [`No summary is recorded for ${missing.map((name) => `"${name}"`).join(', ')}. Where the report of a unit gives one, write it into the summaryFile of the unit and run this again with no option. Leave it where a report gives none.`]),
+      ];
 
       // A group with nothing left is not built. An open pull request of it holds what is now
       // held back, so it is closed, as the next run would close it.
@@ -222,8 +228,8 @@ const main = (): number => {
         summaries: {
           recorded: summaries.map((summary) => summary.depName),
           // The dependencies that were looked at and are shown without a summary.
-          missing: looked.filter((name) => !summaries.some((summary) => summary.depName === name)),
-          ...(unheld.length === 0 ? {} : { warnings: unheld.map((summary) => `"${summary.depName}" is summarised as affected, and is not held back. Run this again: with --fix for it alone to hold it back, or with no option once its summary is corrected.`) }),
+          missing,
+          ...(warnings.length === 0 ? {} : { warnings }),
         },
         pendingActions: session.actions.filter((action) => action.status === 'pending').map((action) => action.id),
       };

@@ -666,9 +666,12 @@ const open = (context: Context, action: OpenAction): Outcome => {
   // What the updates change, as the session says their review found it. The description
   // shows a line for each, and the marker keeps the rest for the run that rebuilds this.
   const summaries = boundSummaries(action.summaries, updates);
+  // The page of the action, when report.ts wrote one: it goes by the updates as the session
+  // names them, so an artifact of that name is the page only when those have a summary too.
+  const report = boundSummaries(action.summaries, action.updates).length === 0 ? null : context.reports.get(reportName(action.id)) ?? null;
   const describe = (kept: Summary[]): string => {
     const whole: Marker = { ...marker, ...(kept.length === 0 ? {} : { summaries: kept }) };
-    return withMarker(renderBody(whole, notes, summaryBlock(updates, summaries, context.reports.get(reportName(action.id)) ?? null)), whole);
+    return withMarker(renderBody(whole, notes, summaryBlock(updates, summaries, report)), whole);
   };
   const body = describe(fittingSummaries(summaries, describe));
   let pullRequest: PullRequest;

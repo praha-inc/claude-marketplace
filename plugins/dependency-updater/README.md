@@ -285,8 +285,9 @@ jobs:
           path: ${{ runner.temp }}/dependency-updater
 
       # The pages the jobs above uploaded, which publish.ts links each pull request to.
+      # Also when one of them failed: the pull requests of the others keep their links.
       - name: List the artifacts of the run
-        if: ${{ needs.page.result == 'success' }}
+        if: ${{ needs.page.result == 'success' || needs.page.result == 'failure' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --paginate --slurp > "${RUNNER_TEMP}/artifacts.json"
@@ -313,7 +314,7 @@ jobs:
 - Renovate looks up releases on github.com with the token of the job (`GH_TOKEN`), which it needs for GitHub Actions and for presets it loads from a repository, and the release notes for the review are read with the same token. For a private registry, pass Renovate its credentials through the environment, for example `RENOVATE_HOST_RULES`.
 - Both checkouts fetch the whole history, because the commits are built on the commit the session began on.
 - The jobs `pages` and `page` publish the pages of [What an update changes](#what-an-update-changes): one for each pull request, with its updates and no others. `archive: false` is what lets a link open a page in the browser instead of downloading an archive. It needs `actions/upload-artifact` v7 or later, takes one file, and names the artifact after it, which is why each page has a job of its own: `pages` lists them, and the matrix of `page` writes and uploads one each. The publish job then lists the artifacts of the run with the token of GitHub Actions, for which it needs `actions: read`, and `--reports` has each pull request link to the artifact that carries the name of its page. Leave the two jobs, the step and the option out, and set `needs` of the publish job back to `prepare` without its `if`, and the pull requests carry their one line for each update and no link.
-- The pages are written in jobs of their own and not in the prepare job, so that a page is what the template of the plugin makes of the session, whatever happened where Claude ran. The publish job runs when a page could not be written, too: a pull request is not kept back for its page.
+- The pages are written in jobs of their own and not in the prepare job, so that a page is what the template of the plugin makes of the session, whatever happened where Claude ran. The publish job runs when a page could not be written, too: a pull request is not kept back for its page. It lists the artifacts when one of the jobs of `page` failed as well, because the matrix as a whole then counts as failed, and the pull requests whose pages were written would otherwise lose their links with it.
 
 #### What was found out about an isolated update
 

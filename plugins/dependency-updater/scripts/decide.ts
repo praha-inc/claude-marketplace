@@ -30,6 +30,7 @@ import {
   readSession,
   writeSession,
 } from './shared.ts';
+import { carriedSummaries } from './summaries.ts';
 
 import type { Action, Session, SessionPullRequest, Update } from './shared.ts';
 
@@ -85,12 +86,16 @@ const isolate = (session: Session, { marker }: SessionPullRequest, names: string
     const [first] = updates as [Update, ...Update[]];
     const shared = 1 < plain.filter((name) => name === isolatedBranch(marker.branch, first)).length;
     const branch = isolatedBranch(marker.branch, first, shared);
-    actions.push(isolatedAction(
-      nextActionId([...session.actions, ...actions]),
-      marker,
-      branch === marker.branch ? `${branch}-isolated` : branch,
-      updates,
-    ));
+    actions.push({
+      ...isolatedAction(
+        nextActionId([...session.actions, ...actions]),
+        marker,
+        branch === marker.branch ? `${branch}-isolated` : branch,
+        updates,
+      ),
+      // What the review of the group said the update changes goes with it.
+      summaries: carriedSummaries(marker.summaries, updates),
+    });
   }
   return actions;
 };
@@ -161,8 +166,12 @@ const main = (): number => {
         type: action.type,
         status: action.status,
         ...(action.type === 'open' ? { kind: action.kind, branch: action.branch, title: action.title, updates: action.updates } : {}),
-        // What is written here is posted with the action: in the description for a new pull request, as a comment otherwise.
-        notesFile: actionFiles(directory, action.id).notes,
+        // What is written here is posted with the action. For a pull request that is opened or fixed, it is what was
+        // found out about the update, in parts: work.ts reads it when the action ends, and says what is wrong with it.
+        // For the others it is the text of a comment.
+        ...(action.type === 'open' || action.type === 'fix'
+          ? { investigationFile: actionFiles(directory, action.id).investigation }
+          : { notesFile: actionFiles(directory, action.id).notes }),
       })),
     }, null, 2)}\n`);
     return 0;

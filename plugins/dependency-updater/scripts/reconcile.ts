@@ -3,10 +3,18 @@
  * branch and the pull requests that are on GitHub. It reads nothing itself, so that it can
  * be given any state to decide on.
  */
+import { investigationOf } from './investigation.ts';
 import { dependencyKey, nextActionId, targetKey, updateKey } from './shared.ts';
+import { carriedSummaries } from './summaries.ts';
 
 import type { DetectedBranch } from './detect.ts';
-import type { Action, Marker, Update } from './shared.ts';
+import type { Action, Investigation, Marker, Update } from './shared.ts';
+
+/** What the marker of a pull request says was found out about its update, for the action that rebuilds it. */
+const carriedInvestigation = (marker: Marker): { investigation?: Investigation } => {
+  const investigation = investigationOf(marker.investigation);
+  return investigation === null ? {} : { investigation };
+};
 
 export type KnownPullRequest = {
   number: number;
@@ -64,6 +72,9 @@ const sameUpdates = (marker: Marker, updates: Update[]): boolean => {
  *   reviewed is rebuilt, so that it is.
  * - An isolated pull request is rebuilt when it conflicts with the base branch, with the
  *   same updates, and left alone when someone else pushed to it.
+ * - A pull request that is rebuilt keeps the summaries of its updates, for the ones that
+ *   still lead to the version a summary was written for. A group that was reviewed before
+ *   reviews wrote summaries has every update looked at again when it is rebuilt, once.
  */
 export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: Input): Reconciliation => {
   const result: Reconciliation = { actions: [], left: [], excluded: [] };
@@ -96,8 +107,11 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
       head: pullRequest.headRefOid,
     });
   };
-  /** Builds a group. `reviewed` are the updates its pull request held when it was last reviewed, which need no second look. */
-  const openGroup = (branch: DetectedBranch, updates: Update[], pullRequest: number | null, note: string | null, reviewed: Update[]): void => {
+  /**
+   * Builds a group. `reviewed` are the updates its pull request held when it was last
+   * reviewed, which need no second look, and `summaries` is what its marker says they change.
+   */
+  const openGroup = (branch: DetectedBranch, updates: Update[], pullRequest: number | null, note: string | null, reviewed: Update[], summaries?: unknown): void => {
     const known = new Set(reviewed.map((update) => updateKey(update)));
     const pending = updates.map((update) => updateKey(update)).filter((key) => !known.has(key));
     result.actions.push({
@@ -115,6 +129,7 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
       fixMessage: null,
       // With nothing new in it, there is nothing to look at.
       review: { done: pending.length === 0, pending },
+      summaries: carriedSummaries(summaries, updates),
     });
   };
 
@@ -146,14 +161,16 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
     } else {
       const marker = existing.marker as Marker;
       const reviewed = marker.reviewed === true;
+      // What needs no second look when the group is rebuilt. A review that left no summaries is made again, for them.
+      const looked = reviewed && marker.summarised === true ? marker.updates : [];
       if (existing.headRefOid !== marker.head) {
         leave(existing, 'Someone else pushed to the branch, so it is no longer rebuilt.');
       } else if (updates.length === 0) {
         close(existing, 'Every update of this group is now isolated in a pull request of its own.');
       } else if (!sameUpdates(marker, updates)) {
-        openGroup(branch, updates, existing.number, 'The updates of the group have changed.', reviewed ? marker.updates : []);
+        openGroup(branch, updates, existing.number, 'The updates of the group have changed.', looked, marker.summaries);
       } else if (existing.mergeable === 'CONFLICTING') {
-        openGroup(branch, updates, existing.number, 'The branch conflicts with the base branch.', reviewed ? marker.updates : []);
+        openGroup(branch, updates, existing.number, 'The branch conflicts with the base branch.', looked, marker.summaries);
       } else if (!reviewed) {
         openGroup(branch, updates, existing.number, 'The updates of the group were not reviewed yet.', []);
       } else if (existing.mergeStateStatus === 'BEHIND' && marker.automerge) {
@@ -202,6 +219,9 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
         fixMessage: null,
         ...(marker.held === true ? { held: true } : {}),
         ...(marker.held === true && marker.needsFix === true ? { needsFix: true } : {}),
+        summaries: carriedSummaries(marker.summaries, marker.updates),
+        // What was found out about the update is as true of the branch that is rebuilt.
+        ...carriedInvestigation(marker),
       });
     } else {
       leave(pullRequest, 'The branch conflicts with the base branch, but someone else pushed to it, so the conflict is theirs to resolve.');

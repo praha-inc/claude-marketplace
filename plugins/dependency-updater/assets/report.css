@@ -1,0 +1,589 @@
+/*
+ * The one stylesheet the page of a pull request is rendered with. report.ts inlines it, and the page
+ * loads nothing else, so this file is the whole visual design.
+ *
+ * The tokens are those of PrAha's design system, the same ones the diagrams of the
+ * diagram-writer plugin are drawn with (its skills/draw/assets/diagram.css, explained in
+ * skills/draw/references/design-rules.md). Change a value there and here together.
+ *
+ * The rules of those diagrams hold here as well:
+ * - Colour means that the reader has something to look at, and nothing else. An update that
+ *   breaks nothing is neutral: a white box, a grey border, dark text. Red is for an update
+ *   the code of the repository has to follow, amber for one that breaks code the repository
+ *   was not found to use. Each is also said in words, for a reader who cannot tell the hues.
+ * - Flat: no shadows and no gradients.
+ * - One background: white, whatever theme the browser asks for, so that the page looks the
+ *   same to everyone who opens the link.
+ * - The sizes are steps of a major second scale (1.125) on a 14px base, the line height is
+ *   1.5, and every space is a multiple of 4px.
+ */
+
+:root {
+  /* Colour */
+  --color-text: #16191f;
+  --color-text-secondary: #727272;
+  --color-border: #d3d3d3;
+  --color-surface: #ffffff;
+  --color-surface-gray: #f1f1f1;
+  --color-focus: #0076c0;
+  --color-removed: #d10010;
+  --color-removed-pale: #fde6e7;
+  --color-changed: #987021;
+  --color-changed-line: #deb158;
+  --color-changed-pale: #fbf5ea;
+
+  /* Type */
+  --font-family: 'Noto Sans JP', 'Noto Sans CJK JP', 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', 'Yu Gothic', sans-serif;
+  --font-mono: 'SFMono-Regular', 'Menlo', 'Consolas', 'Liberation Mono', monospace;
+  --font-size-50: 11.061px;
+  --font-size-75: 12.444px;
+  --font-size-100: 14px;
+  --font-size-300: 17.719px;
+  --font-size-500: 22.425px;
+
+  /* Spacing: multiples of 4 */
+  --space-xxs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
+  --space-xxl: 64px;
+
+  /* Radius */
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+
+  --line-width: 1.5px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--color-surface);
+}
+
+body {
+  color: var(--color-text);
+  font-family: var(--font-family);
+  font-size: var(--font-size-100);
+  line-height: 1.5;
+  /* Break Japanese between phrases. */
+  word-break: auto-phrase;
+  line-break: strict;
+  overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* The width of a pull request on GitHub, which is what the reader comes from. A wide window gets more: see the end. */
+.page {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: var(--space-lg);
+}
+
+.report {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xl);
+}
+
+/* The list of the sections, which only a wide window has room for. */
+.contents {
+  display: none;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+ul,
+dl,
+dd {
+  margin: 0;
+}
+
+h1 {
+  text-wrap: balance;
+}
+
+a {
+  color: var(--color-focus);
+  text-underline-offset: 2px;
+}
+
+a:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+code,
+.versions,
+.files {
+  font-family: var(--font-mono);
+}
+
+code {
+  padding: 0 var(--space-xxs);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-gray);
+  font-size: 0.92em;
+}
+
+/* ----------------------------------------------------------------- Head */
+
+.report > header {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.report > header h1 {
+  font-size: var(--font-size-500);
+  font-weight: 700;
+}
+
+.report > header p {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-75);
+}
+
+.notice {
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-gray);
+  color: var(--color-text);
+  font-size: var(--font-size-75);
+}
+
+.counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xxs) var(--space-xs);
+}
+
+/* A count leads to the section of its mark. */
+.counts a {
+  text-decoration: none;
+}
+
+.counts a:hover {
+  text-decoration: underline;
+}
+
+.badge {
+  padding: 0 var(--space-xs);
+  border: 1px solid var(--badge-line, var(--color-border));
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--badge-text, var(--color-text-secondary));
+  font-size: var(--font-size-50);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* -------------------------------------------------------- Investigation */
+
+/* What was found out about the update of an isolated pull request: what its reader decides from, so it comes first and is not folded. */
+.investigation {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  scroll-margin-top: var(--space-md);
+}
+
+.investigation h2 {
+  font-size: var(--font-size-100);
+  font-weight: 700;
+}
+
+.investigation .parts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  padding: var(--space-md);
+  border: var(--line-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.investigation .parts > * {
+  max-width: 52rem;
+}
+
+.investigation h3 {
+  margin: 0 0 var(--space-xxs);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-75);
+  font-weight: 700;
+}
+
+.investigation ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
+  padding-left: var(--space-lg);
+}
+
+/* -------------------------------------------------------------- Section */
+
+/* The dependencies of one mark. The sections follow each other as the marks do: what needs a look first. */
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.section h2 {
+  color: var(--badge-text, var(--color-text));
+  font-size: var(--font-size-100);
+  font-weight: 700;
+}
+
+.section .count {
+  margin-left: var(--space-xxs);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-75);
+  font-weight: 400;
+}
+
+/*
+ * A list of lines, one for each dependency, in one box. Where the reader has to look, the
+ * section is open instead, and each dependency is a box of its own.
+ */
+.dependencies {
+  display: flex;
+  flex-direction: column;
+  border: var(--line-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+/* ----------------------------------------------------------- Dependency */
+
+.dependency + .dependency {
+  border-top: 1px solid var(--color-border);
+}
+
+/* Where a link of the page led. */
+.section,
+.dependency {
+  scroll-margin-top: var(--space-md);
+}
+
+.dependency:target {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+
+/* Folded: the name, the versions and the headline on a line. Open: the headline below, in full. */
+.dependency > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 13rem) minmax(0, 9rem) minmax(0, 1fr) var(--space-sm);
+  align-items: baseline;
+  gap: var(--space-xxs) var(--space-sm);
+  padding: var(--space-xs) var(--space-md);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  list-style: none;
+}
+
+.dependency > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* The mark that says a line opens: it points down, and up once it is open. */
+.dependency > summary::after {
+  content: '';
+  grid-row: 1;
+  grid-column: 4;
+  align-self: center;
+  width: var(--space-xs);
+  height: var(--space-xs);
+  border-right: var(--line-width) solid var(--color-text-secondary);
+  border-bottom: var(--line-width) solid var(--color-text-secondary);
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.dependency[open] > summary::after {
+  transform: translateY(2px) rotate(-135deg);
+}
+
+.dependency h3 {
+  font-size: var(--font-size-100);
+  font-weight: 700;
+}
+
+.versions {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-75);
+}
+
+/* Two lines of a headline at most while it is folded. */
+.headline {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: var(--font-size-100);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.dependency[open] .headline {
+  display: block;
+  grid-row: 2;
+  grid-column: 1 / -1;
+}
+
+.dependency .body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-xxs) var(--space-md) var(--space-md);
+}
+
+/* A line of text stays short enough to read, however wide its box is. */
+.dependency[open] .headline,
+.dependency .body > * {
+  max-width: 52rem;
+}
+
+.dependency h4 {
+  margin: 0 0 var(--space-xxs);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-75);
+  font-weight: 700;
+}
+
+.dependency ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xxs);
+  padding-left: var(--space-lg);
+}
+
+.files {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-50);
+}
+
+.files a {
+  font-family: var(--font-family);
+}
+
+/* What the reader has to look at carries colour: the line colour on the border and the label, the pale fill inside. */
+[data-impact='affected'] {
+  --badge-line: var(--color-removed);
+  --badge-text: var(--color-removed);
+  --box-line: var(--color-removed);
+  --box-fill: var(--color-removed-pale);
+}
+
+[data-impact='breaking'] {
+  --badge-line: var(--color-changed-line);
+  --badge-text: var(--color-changed);
+  --box-line: var(--color-changed-line);
+  --box-fill: var(--color-changed-pale);
+}
+
+.section[data-impact='affected'] .dependencies,
+.section[data-impact='breaking'] .dependencies {
+  gap: var(--space-sm);
+  border: 0;
+  background: none;
+}
+
+.section[data-impact='affected'] .dependency,
+.section[data-impact='breaking'] .dependency {
+  border: var(--line-width) solid var(--box-line);
+  border-radius: var(--radius-md);
+  background: var(--box-fill);
+}
+
+.section[data-impact='affected'] summary,
+.section[data-impact='breaking'] summary {
+  padding-top: var(--space-sm);
+}
+
+/* In a box of its own, the versions follow the name, and the headline goes below them, folded or not. */
+.section[data-impact='affected'] summary,
+.section[data-impact='breaking'] summary {
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr) var(--space-sm);
+}
+
+.section[data-impact='affected'] summary::after,
+.section[data-impact='breaking'] summary::after {
+  grid-column: 3;
+}
+
+.section[data-impact='affected'] .headline,
+.section[data-impact='breaking'] .headline {
+  grid-row: 2;
+  grid-column: 1 / -1;
+}
+
+/* Nothing is known about it: dashed and grey, as what lies outside the repository is drawn in a diagram. */
+.section[data-impact='unknown'] .dependencies {
+  border-style: dashed;
+  background: var(--color-surface-gray);
+}
+
+.section[data-impact='affected'] code,
+.section[data-impact='breaking'] code,
+.section[data-impact='unknown'] code {
+  background: var(--color-surface);
+}
+
+/*
+ * A wide window: the sections are listed beside the page, and stay there while it scrolls,
+ * and the page takes the width that is left, so that a folded headline fits on its line.
+ * The counts under the title say the same as the list, and are left out.
+ */
+@media (min-width: 1100px) {
+  .page {
+    display: grid;
+    grid-template-columns: 15rem minmax(0, 1fr);
+    gap: var(--space-xl);
+    max-width: 1360px;
+  }
+
+  .contents {
+    position: sticky;
+    top: var(--space-lg);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+    align-self: start;
+    max-height: calc(100vh - 2 * var(--space-lg));
+    padding-right: var(--space-md);
+    border-right: 1px solid var(--color-border);
+    overflow-y: auto;
+    font-size: var(--font-size-75);
+  }
+
+  .contents ul {
+    display: flex;
+    flex-direction: column;
+    margin-top: var(--space-xxs);
+    padding: 0;
+    list-style: none;
+  }
+
+  /* The line of a section: its name leads to it, and the rest of the line folds its list. */
+  .contents summary {
+    display: flex;
+    gap: var(--space-xs);
+    align-items: baseline;
+    padding-right: var(--space-xxs);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .contents summary::-webkit-details-marker {
+    display: none;
+  }
+
+  /*
+   * The mark that folds the list stands in the line of the count, so that the two stay
+   * together on the first line of a name that takes two.
+   */
+  .contents .count::after {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-left: var(--space-xs);
+    border-right: var(--line-width) solid var(--color-text-secondary);
+    border-bottom: var(--line-width) solid var(--color-text-secondary);
+    transform: translateY(-3px) rotate(45deg);
+  }
+
+  .contents details[open] > summary .count::after {
+    transform: translateY(0) rotate(-135deg);
+  }
+
+  .contents a {
+    display: block;
+    padding: 2px var(--space-xs);
+    border-radius: var(--radius-sm);
+    color: var(--color-text-secondary);
+    text-decoration: none;
+  }
+
+  .contents a:hover {
+    background: var(--color-surface-gray);
+    color: var(--color-text);
+  }
+
+  .contents .category {
+    flex: 1;
+    color: var(--badge-text, var(--color-text));
+    font-weight: 700;
+  }
+
+  /* The counts stand in one column: figures of one width, and the mark after each at the same place. */
+  .contents .count {
+    flex: none;
+    color: var(--color-text-secondary);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .counts {
+    display: none;
+  }
+
+  .dependency > summary {
+    grid-template-columns: minmax(0, 15rem) minmax(0, 9rem) minmax(0, 1fr) var(--space-sm);
+  }
+}
+
+@media (max-width: 600px) {
+  .page {
+    padding: var(--space-md);
+  }
+
+  .report {
+    gap: var(--space-lg);
+  }
+
+  /* As in a box of its own: the headline goes below the name and the versions. */
+  .dependency > summary {
+    grid-template-columns: minmax(0, max-content) minmax(0, 1fr) var(--space-sm);
+  }
+
+  .dependency > summary::after {
+    grid-column: 3;
+  }
+
+  .headline {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+}
+
+/* On paper there is nothing to click: the list beside the page is left out, and the counts say what it said. */
+@media print {
+  .page {
+    display: block;
+  }
+
+  .contents {
+    display: none;
+  }
+
+  .counts {
+    display: flex;
+  }
+}

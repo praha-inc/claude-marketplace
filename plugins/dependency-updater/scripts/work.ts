@@ -4,6 +4,7 @@
  * publish.ts applies later.
  *
  * Usage: node work.ts begin <session directory> <action>
+ *        node work.ts describe <session directory> <action>
  *        node work.ts verify <session directory> <action>
  *        node work.ts end <session directory> <action> [--fix-message <message>] [--automerge]
  *        node work.ts abandon <session directory> <action> <reason>
@@ -12,7 +13,14 @@
  *   request, and at the head of the pull request for one that fixes it. The submodules the
  *   checkout has are checked out in it too, and the files the session names are copied to
  *   it. For a group with updates to review, it prints them in a few words, for the review
- *   to be split into units.
+ *   to be split into units. Run again for an action that is begun, it prints the same again
+ *   and changes nothing: whoever lost what it printed has no other way to it.
+ * - `describe` records what was found out about the update of an isolated pull request:
+ *   why its review held it back, or what broke with it and what was changed for that. It
+ *   reads the file review.ts or decide.ts named (`investigationFile`): JSON with the parts
+ *   investigation.ts names, each a list of sentences. It refuses a file it cannot read as
+ *   that and says what is wrong, for whoever wrote it to correct. It can be run before
+ *   `begin`, and again when the file was changed.
  * - `verify` checks that the updates of an `open` action were applied, by asking Renovate
  *   again in the worktree: an update that was applied is no longer reported. For a group it
  *   also checks that its updates were reviewed, which review.ts records, and that none the
@@ -22,8 +30,12 @@
  * - `end` saves whatever was changed after that as the second patch, the one that makes the
  *   update pass, and removes the worktree. Only an isolated pull request may have one. With
  *   `--automerge` it asks for that pull request to merge on its own, which publish.ts only
- *   grants for a dependency taken out of a group that merges on its own.
- * - `abandon` gives the action up and says why.
+ *   grants for a dependency taken out of a group that merges on its own. An update that
+ *   is newly held back, and one a `fix` session prepares, is not ended before what was
+ *   found out about it is written: `end` reads the file as `describe` does when that was
+ *   not run.
+ * - `abandon` gives the action up and says why. That is final for the session: an action that
+ *   was abandoned is not begun again.
  *
  * The two patches become two commits, so that a reviewer can read the fix apart from the
  * update it belongs to.
@@ -33,6 +45,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { detect, detectedKeys, isExactVersion } from './detect.ts';
+import { INVESTIGATION_PARTS, parseInvestigation } from './investigation.ts';
 import {
   actionFiles,
   addWorktree,
@@ -40,6 +53,7 @@ import {
   findAction,
   git,
   gitRaw,
+  isRecord,
   namesToReview,
   readSession,
   removeWorktree,
@@ -49,13 +63,14 @@ import {
   updateSession,
 } from './shared.ts';
 
-import type { Action, FixAction, OpenAction, Session } from './shared.ts';
+import type { Action, FixAction, Investigation, InvestigationKind, OpenAction, Session } from './shared.ts';
 
 /** The identity of the commit that marks, inside the worktree only, where the update ends. */
 const LOCAL_IDENTITY = ['-c', 'user.name=dependency-updater', '-c', 'user.email=dependency-updater@localhost'];
 
 const USAGE = [
   'Usage: node work.ts begin <session directory> <action>',
+  '       node work.ts describe <session directory> <action>',
   '       node work.ts verify <session directory> <action>',
   '       node work.ts end <session directory> <action> [--fix-message <message>] [--automerge]',
   '       node work.ts abandon <session directory> <action> <reason>',
@@ -121,16 +136,21 @@ const stagedPatch = (worktree: string): string => {
 };
 
 const begin = (directory: string, session: Session, action: OpenAction | FixAction): void => {
-  const { worktree } = actionFiles(directory, action.id);
+  const { worktree, begun } = actionFiles(directory, action.id);
+  let extras: Record<string, unknown>;
   if (existsSync(worktree)) {
-    throw new Error(`The action ${action.id} was already begun in ${worktree}. Go on there, or abandon it first.`);
+    // Asked again, it says the same again and leaves the worktree as it is. To refuse would
+    // leave whoever lost the output with nothing but to abandon the action, which is final.
+    const kept: unknown = existsSync(begun) ? JSON.parse(readFileSync(begun, 'utf8')) : {};
+    extras = { ...(isRecord(kept) ? kept : {}), alreadyBegun: true };
+  } else {
+    const start = action.type === 'open' ? session.baseSha : action.head;
+    if (run('git', ['cat-file', '-e', `${start}^{commit}`]).status !== 0) {
+      git(['fetch', '--quiet', 'origin', action.type === 'open' ? session.baseRef : action.branch]);
+    }
+    extras = addWorktree(worktree, start, session.worktreeFiles);
+    writeFileSync(begun, `${JSON.stringify(extras)}\n`);
   }
-
-  const start = action.type === 'open' ? session.baseSha : action.head;
-  if (run('git', ['cat-file', '-e', `${start}^{commit}`]).status !== 0) {
-    git(['fetch', '--quiet', 'origin', action.type === 'open' ? session.baseRef : action.branch]);
-  }
-  const extras = addWorktree(worktree, start, session.worktreeFiles);
 
   const reviewed = toReview(action);
   print({
@@ -244,6 +264,69 @@ const whyNotAutomerge = (session: Session, action: OpenAction | FixAction, fixed
   return fixed ? null : 'There is no fix: a pull request that fails its checks waits for a person.';
 };
 
+/** The kind of investigation an action is described with, or null for a group, which has none. */
+const investigationKind = (action: OpenAction | FixAction): InvestigationKind | null => {
+  if (action.type === 'fix') {
+    return 'fix';
+  }
+  if (action.kind !== 'isolated') {
+    return null;
+  }
+  return action.held === true ? 'hold' : 'fix';
+};
+
+/**
+ * What was found out about the update of an action, from the file it is written to, or null
+ * when the action has none and needs none. A file that cannot be read as one is refused,
+ * with what is wrong in it.
+ */
+const readInvestigation = (session: Session, action: OpenAction | FixAction, file: string, wanted = false): Investigation | null => {
+  const kind = investigationKind(action);
+  if (kind === null) {
+    if (wanted) {
+      throw new Error(`The action ${action.id} opens the pull request of a group, which is described by the summaries of its updates and by nothing else.`);
+    }
+    return null;
+  }
+  const parts = INVESTIGATION_PARTS[kind].map((part) => `"${part.key}"${part.required ? '' : ' (may be left out)'}`).join(', ');
+  const format = `JSON with these parts, each a list of sentences: ${parts}.`;
+  if (!existsSync(file)) {
+    if (wanted) {
+      throw new Error(`${file} is not there. Write what was found out about the update into it, as ${format}`);
+    }
+    // What was recorded with "describe", or carried from the pull request that is rebuilt.
+    if (action.investigation !== undefined) {
+      return null;
+    }
+    // The description of a pull request that waits for a decision has to say what is to be
+    // decided, and a fix what it is for.
+    if (kind === 'hold' && action.type === 'open' && action.pullRequest === null) {
+      throw new Error(`The update of ${action.id} is held back, and ${file} does not say why. Write there what was found, where in the repository it shows, and what a person has to decide or change, as ${format}`);
+    }
+    if (kind === 'fix' && session.kind === 'fix') {
+      throw new Error(`${file} does not say what was wrong and what caused it. Write it there, with what was changed and how it was verified, as ${format}`);
+    }
+    return null;
+  }
+  const { investigation, problems } = parseInvestigation(readFileSync(file, 'utf8'), kind, path.basename(file));
+  if (0 < problems.length) {
+    throw new Error(['What was found out about the update cannot be recorded as it is written. Correct the file and run this again:', ...problems, `It is ${format}`].join('\n'));
+  }
+  return investigation;
+};
+
+const describe = (directory: string, session: Session, action: OpenAction | FixAction): void => {
+  const investigation = readInvestigation(session, action, actionFiles(directory, action.id).investigation, true) as Investigation;
+  updateSession(directory, (current) => {
+    const recorded = findAction(current, action.id);
+    if (recorded.type !== 'open' && recorded.type !== 'fix') {
+      throw new Error(`The action ${action.id} is no longer one that is prepared.`);
+    }
+    recorded.investigation = investigation;
+  });
+  print({ described: action.id, kind: investigation.kind, parts: Object.fromEntries(Object.entries(investigation.parts).map(([key, entries]) => [key, entries.length])) });
+};
+
 const end = (directory: string, session: Session, action: OpenAction | FixAction, fixMessage: string | undefined, automerge: boolean): void => {
   const files = actionFiles(directory, action.id);
   if (action.type === 'open' && !existsSync(files.patch)) {
@@ -264,11 +347,7 @@ const end = (directory: string, session: Session, action: OpenAction | FixAction
   if (action.type === 'fix' && !fixed) {
     throw new Error(`Nothing is changed in ${files.worktree}. Abandon the action when there is nothing to fix.`);
   }
-  // The description of a pull request that waits for a decision has to say what is to be
-  // decided. One that is rebuilt already says it, and publish.ts keeps what it says.
-  if (action.type === 'open' && action.held === true && action.pullRequest === null && (!existsSync(files.notes) || readFileSync(files.notes, 'utf8').trim() === '')) {
-    throw new Error(`The update of ${action.id} is held back, and ${files.notes} does not say why. Write there what a person has to decide, and where in the repository it shows.`);
-  }
+  const investigation = readInvestigation(session, action, files.investigation);
   // A pull request that is rebuilt keeps the subject its changes had.
   const message = (fixMessage ?? action.fixMessage ?? '').trim();
   if (fixed && message === '') {
@@ -292,6 +371,10 @@ const end = (directory: string, session: Session, action: OpenAction | FixAction
       recorded.automerge = automerge;
     }
     recorded.fixMessage = fixed ? message : null;
+    // What a pull request that is rebuilt carried stays where nothing new is written.
+    if (investigation !== null) {
+      recorded.investigation = investigation;
+    }
     recorded.status = 'prepared';
     return pending(current);
   });
@@ -323,7 +406,7 @@ const main = async (): Promise<number> => {
       allowPositionals: true,
     });
     const [command = '', target, id, ...rest] = positionals;
-    if (!['begin', 'verify', 'end', 'abandon'].includes(command) || target === undefined || id === undefined) {
+    if (!['begin', 'describe', 'verify', 'end', 'abandon'].includes(command) || target === undefined || id === undefined) {
       throw new Error(USAGE);
     }
     const directory = path.resolve(target);
@@ -341,10 +424,14 @@ const main = async (): Promise<number> => {
       throw new Error(`The action ${id} is of type "${action.type}", which needs no work.`);
     }
     if (action.status !== 'pending') {
-      throw new Error(`The action ${id} is already ${action.status}.`);
+      throw new Error(`The action ${id} is already ${action.status}${action.status === 'failed' ? ': it was abandoned, and an action is not begun again in the session it was abandoned in' : ''}.`);
     }
     if (command === 'begin') {
       begin(directory, session, action);
+      return 0;
+    }
+    if (command === 'describe') {
+      describe(directory, session, action);
       return 0;
     }
     if (!existsSync(actionFiles(directory, id).worktree)) {

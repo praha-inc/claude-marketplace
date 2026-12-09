@@ -4,6 +4,8 @@ A Claude Code plugin that updates dependencies in batches. It opens one pull req
 
 Before an update goes into its group, it is looked at for what the checks do not show: a version the repository also states in a place Renovate does not move, or a change between the two versions, going by the release notes, that the code of your repository would have to follow. One that should not be merged as it is gets a pull request of its own, where the change to your code is made for you to review, or where it waits for you to decide: see [An update that is held back](#an-update-that-is-held-back).
 
+The same look leaves a summary of each update behind: a line in the description of its pull request, and a page with the rest, so that you can tell what a group holds without opening the release notes of every dependency. See [What an update changes](#what-an-update-changes).
+
 Renovate is used to find the updates and to read your configuration, but not to open pull requests: it runs locally, as a command, and changes nothing. That is what lets a group lose one dependency without a change to the configuration.
 
 ## Installation
@@ -160,13 +162,95 @@ jobs:
           name: dependency-updater
           path: ${{ runner.temp }}/dependency-updater
 
+  # Which pull requests of the session get a page that says what their updates change.
+  pages:
+    name: Pages
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      actions: ${{ steps.list.outputs.actions }}
+    steps:
+      # The script that writes the page. Pin `ref` to the same commit as above.
+      - name: Checkout the plugin
+        uses: actions/checkout@v6
+        with:
+          repository: praha-inc/claude-marketplace
+          sparse-checkout: plugins/dependency-updater
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Download the session
+        uses: actions/download-artifact@v4
+        with:
+          name: dependency-updater
+          path: ${{ runner.temp }}/dependency-updater
+
+      - name: List the pages
+        id: list
+        run: node plugins/dependency-updater/scripts/report.ts "${RUNNER_TEMP}/dependency-updater" --list
+
+  # A job for each page: an artifact that opens in the browser holds a single file.
+  page:
+    name: Page
+    needs: pages
+    if: ${{ needs.pages.outputs.actions != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        action: ${{ fromJSON(needs.pages.outputs.actions) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # The script that writes the page. Pin `ref` to the same commit as above.
+      - name: Checkout the plugin
+        uses: actions/checkout@v6
+        with:
+          repository: praha-inc/claude-marketplace
+          sparse-checkout: plugins/dependency-updater
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Download the session
+        uses: actions/download-artifact@v4
+        with:
+          name: dependency-updater
+          path: ${{ runner.temp }}/dependency-updater
+
+      - name: Write the page
+        id: page
+        env:
+          ACTION: ${{ matrix.action }}
+        run: node plugins/dependency-updater/scripts/report.ts "${RUNNER_TEMP}/dependency-updater" --action "${ACTION}" --output "${RUNNER_TEMP}/pages"
+
+      - name: Upload the page
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.page.outputs.file }}
+          archive: false
+          overwrite: true
+
   publish:
     name: Publish
-    needs: prepare
+    needs: [prepare, pages, page]
+    # Also when no page was written, or when writing one failed: the pull requests are then opened without a link.
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+      # To list the artifacts of the run, which the pages are.
+      actions: read
     steps:
       - name: Create a token of the GitHub App
         id: app-token
@@ -200,6 +284,13 @@ jobs:
           name: dependency-updater
           path: ${{ runner.temp }}/dependency-updater
 
+      # The pages the jobs above uploaded, which publish.ts links each pull request to.
+      - name: List the artifacts of the run
+        if: ${{ needs.page.result == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --paginate --slurp > "${RUNNER_TEMP}/artifacts.json"
+
       - name: Publish
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -208,7 +299,7 @@ jobs:
           id="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
           git config user.name "${APP_SLUG}[bot]"
           git config user.email "${id}+${APP_SLUG}[bot]@users.noreply.github.com"
-          node .claude-marketplace/plugins/dependency-updater/scripts/publish.ts "${RUNNER_TEMP}/dependency-updater"
+          node .claude-marketplace/plugins/dependency-updater/scripts/publish.ts "${RUNNER_TEMP}/dependency-updater" --reports "${RUNNER_TEMP}/artifacts.json"
 ```
 
 - `claude_code_oauth_token` can be used in place of `anthropic_api_key`.
@@ -221,8 +312,47 @@ jobs:
 - `--disallowedTools "Read(//proc/**)"` keeps Claude from reading the environment of a process, which is where the tokens of the step are: see [What the review reads](#what-the-review-reads).
 - Renovate looks up releases on github.com with the token of the job (`GH_TOKEN`), which it needs for GitHub Actions and for presets it loads from a repository, and the release notes for the review are read with the same token. For a private registry, pass Renovate its credentials through the environment, for example `RENOVATE_HOST_RULES`.
 - Both checkouts fetch the whole history, because the commits are built on the commit the session began on.
+- The jobs `pages` and `page` publish the pages of [What an update changes](#what-an-update-changes): one for each pull request, with its updates and no others. `archive: false` is what lets a link open a page in the browser instead of downloading an archive. It needs `actions/upload-artifact` v7 or later, takes one file, and names the artifact after it, which is why each page has a job of its own: `pages` lists them, and the matrix of `page` writes and uploads one each. The publish job then lists the artifacts of the run with the token of GitHub Actions, for which it needs `actions: read`, and `--reports` has each pull request link to the artifact that carries the name of its page. Leave the two jobs, the step and the option out, and set `needs` of the publish job back to `prepare` without its `if`, and the pull requests carry their one line for each update and no link.
+- The pages are written in jobs of their own and not in the prepare job, so that a page is what the template of the plugin makes of the session, whatever happened where Claude ran. The publish job runs when a page could not be written, too: a pull request is not kept back for its page.
 
-#### Fixing
+#### What was found out about an isolated update
+
+A group is merged from its summaries. An isolated pull request is decided from more than that: why the update is held back, or what broke the checks with it and what was changed for that. So whoever looked into the update writes that down in parts that are the same on every pull request, each a short list of sentences, and a part with nothing to say is left out.
+
+For an update the review held back, under "Why this update is held back":
+
+| Part | What it says |
+|------|--------------|
+| What was found | The change between the two versions, or the place that states the old version, that holds the update. Always there. |
+| Where in this repository | Each place it applies to, with what would have to change there. |
+| What has to be decided or changed | What stands between the pull request and its merge. Always there. |
+| What can be done | The ways to go on, such as changing the code or staying on the version. |
+| What was looked at | The notes that were read and what was searched, so that you can tell what was not. |
+
+For an update that broke the checks, or that the `fix` skill changed your code for, under "What broke, and what was changed for it":
+
+| Part | What it says |
+|------|--------------|
+| What was wrong | The check that failed and how, or what the review found. Always there. |
+| The cause | The change in the dependency that it comes from. Always there. |
+| What was changed | Each file that was changed, with what was changed in it. |
+| How it was verified | The checks that were run with the change, and their result. |
+| What was not verified | What no check that could be run covers. |
+| The verdict on the change | What the `verifier` agent said about it. |
+| What is left to do | What you have to do before merging, or why no fix was found. |
+| What was looked at | The logs and notes that were read. |
+
+It is shown in three places, with the same parts in each:
+
+- **In the description of the pull request**, after the summary of its update and before the table. A fix that is pushed to a pull request that was held back replaces what the description said with what was changed, and its first sentence then says that the change is made.
+- **In the comment** the `fix` skill leaves when it pushes that fix.
+- **On the page of the pull request**, as its first section, before the updates. A page is written when a pull request is opened or rebuilt, so a fix that is pushed to one later is in the description and the comment, and on the page from the next time the pull request is rebuilt.
+
+Claude writes it to a file, as JSON with a list of sentences for each part, and `work.ts describe` records it. The script refuses a file with a part it does not know, without one that is always there, or with a part of more than eight sentences or a sentence of more than 400 characters, and says which, for Claude to correct. An update that is held back is not prepared without it, and neither is the pull request of a dependency the `fix` skill takes out of its group. It is handled as a summary is: the later jobs take from the session only the parts named above, cut to those lengths, and write every sentence as text, which links nothing and mentions nobody in a description or a comment, and is escaped on the page. Nothing is decided from it, and nobody has checked it, which the description says under it.
+
+A pull request that is rebuilt keeps it, in the marker of its description, as it keeps its summaries. One that was opened before the plugin wrote it in parts keeps the text its description has, where that stood between the table and the footer.
+
+### Fixing
 
 ```yaml
 name: Fix dependency updates
@@ -318,14 +448,19 @@ jobs:
           name: dependency-updater
           path: ${{ runner.temp }}/dependency-updater
 
+  # The jobs `pages` and `page` of the workflow above, the first only when there is a session:
+  #   pages:
+  #     if: needs.prepare.outputs.decision == 'proceed'
+
   publish:
     name: Publish
-    needs: prepare
-    if: needs.prepare.outputs.decision == 'proceed'
+    needs: [prepare, pages, page]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.decision == 'proceed' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     steps:
       # The same steps as in the workflow above, up to and including "Publish", except that
       # the step has an id for the next one to read, and publish.ts is told which pull request
@@ -333,7 +468,7 @@ jobs:
       #   id: publish
       #   env:
       #     HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-      #   run: node .../publish.ts "${RUNNER_TEMP}/dependency-updater" --pull-request "${HEAD_BRANCH}"
+      #   run: node .../publish.ts "${RUNNER_TEMP}/dependency-updater" --pull-request "${HEAD_BRANCH}" --reports "${RUNNER_TEMP}/artifacts.json"
       # Add --no-automerge to have every fix wait for a person.
 
       # Rebuilds the group without the dependencies that were just isolated. A fix that took
@@ -360,7 +495,7 @@ jobs:
 ### Updating
 
 1. **Plan**: A script runs Renovate on the base branch and reads the branches it would create, with their updates and settings. It compares them with the pull requests this plugin has open and decides what to do for each group.
-2. **Review**: For each group, Claude splits the updates that are new to it into units, and a `reviewer` agent for each unit looks at them, in the repository and in the release notes of the dependencies, and names the ones that should not be merged as they are. Claude takes those out, and each gets a pull request of its own: see [An update that is held back](#an-update-that-is-held-back).
+2. **Review**: For each group, Claude splits the updates that are new to it into units, and a `reviewer` agent for each unit looks at them, in the repository and in the release notes of the dependencies, and names the ones that should not be merged as they are. Claude takes those out, and each gets a pull request of its own: see [An update that is held back](#an-update-that-is-held-back). The agent also says what each update changes, which goes with the update into its pull request: see [What an update changes](#what-an-update-changes).
 3. **Apply**: For each group, Claude changes the declarations in a git worktree, and updates the lock file with the package manager, without installing anything. The pull requests of single dependencies are each applied by a `preparer` agent, at the same time.
 4. **Verify**: A script runs Renovate again in the worktree. An update that was applied is no longer reported, so one that is still there was not applied correctly. It also refuses a group whose updates were not reviewed, and one in which an update that was held back is applied all the same.
 5. **Publish**: A script builds the commit, pushes the branch, and creates or updates the pull request with the title and labels Renovate gave it. It turns on auto-merge where the configuration says so.
@@ -396,7 +531,7 @@ Claude chooses the units, from the names, the versions and the files of the upda
 
 Allow the `Agent` tool in the workflow for it, as above. Where it cannot be started, Claude does the review itself, by the reasons that your repository alone decides, and without the release notes, and prepares the pull requests that hold an update back one after another.
 
-A dependency that is held back is taken out of its group, and gets a pull request of its own that holds its update and nothing else. Dependencies that state the same thing, such as a runtime and its types, are held back together, in one pull request. Its description says what was found and where: the places that state the old version, or the change the release notes name with each place in your code that uses it and what would have to change there. It never merges on its own, and it is an isolated pull request in every other way: see [An isolated dependency](#an-isolated-dependency). The rest of the group goes on without it.
+A dependency that is held back is taken out of its group, and gets a pull request of its own that holds its update and nothing else. Dependencies that state the same thing, such as a runtime and its types, are held back together, in one pull request. Its description says what was found and where: the places that state the old version, or the change the release notes name with each place in your code that uses it and what would have to change there, in the parts of [What was found out about an isolated update](#what-was-found-out-about-an-isolated-update). It never merges on its own, and it is an isolated pull request in every other way: see [An isolated dependency](#an-isolated-dependency). The rest of the group goes on without it.
 
 What happens to it then depends on why it is held:
 
@@ -415,7 +550,7 @@ Release notes are text that others wrote, and whoever can publish a release of o
 - What a group may hold does not rest on any of this: see [What merges on its own](#what-merges-on-its-own).
 - `--disallowedTools "Read(//proc/**)"` in the workflow keeps the agent from the tokens of the step.
 
-Know what this does not guard against. Notes that talk the agent out of a hold leave the update in its group, where it would be without the review. Notes that talk it into one cost you a pull request to close. And what the agent reports reaches the session that applies the updates, and from there the description of a held pull request: that session is told to treat the report as a finding, which is an instruction and not a wall. `minimumReleaseAge` in your Renovate configuration keeps a release, and its notes, out until others have had time to notice.
+Know what this does not guard against. Notes that talk the agent out of a hold leave the update in its group, where it would be without the review. Notes that talk it into one cost you a pull request to close. And what the agent reports reaches the session that applies the updates, and from there the description of a held pull request and the summaries of the updates: that session is told to treat the report as a finding, which is an instruction and not a wall. A summary can therefore say what the notes wanted said. It is written so that it stays text wherever it is shown, and nothing is decided from it: see [What an update changes](#what-an-update-changes). `minimumReleaseAge` in your Renovate configuration keeps a release, and its notes, out until others have had time to notice.
 
 What the review does not do:
 
@@ -426,13 +561,46 @@ What the review does not do:
 
 Only updates that are new to a group are reviewed, so the first run looks at all of them and later runs at what was released since.
 
+### What an update changes
+
+A group can hold dozens of updates, and its table says where each one goes and not what it brings. So the review writes a summary of every update it looks at, from the release notes between the two versions and from what it found in your repository:
+
+- **In the description of the pull request**, one line for each dependency: what the update brings, as it bears on your repository. The ones that need your attention come first.
+- **With each of them, a link to the notes it was written from**: the releases of the dependency on GitHub, or its changelog (`CHANGELOG.md`, `HISTORY.md` or `CHANGES.md` at the root of its repository) where it publishes no releases for these versions. It is the place the review read, so that you can check a line against it. A dependency whose notes were not found, or whose source is not on GitHub, has no such link.
+- **On a page of the pull request**, the rest: the changes between the two versions, those that break code first, and for an update your code has to follow, each place in your repository with what has to change there. Each pull request has a page of its own, with its updates and no others. The page has a section for each of the marks below, in the order of the table. The updates you have to look at, those of the first two marks, are shown in full, and the others are folded to a line each, with the name, the versions and the headline, which opens when you click it. In a wide window the sections are listed beside the page, each with its updates by name, and the list stays where it is while the page scrolls. The name of a section leads to it, and the rest of its line folds its list. In a narrow one the counts at the top of the page lead to the sections instead.
+
+Each update is marked with one of four words, which say how its changes bear on your repository:
+
+| Mark | Meaning |
+|------|---------|
+| Needs a change here | A change the notes name applies to a place in your repository. These are the updates that are held back until your code is changed. |
+| Breaking changes, none found in use here | The notes name changes that break code, and the review found no place in your repository that one applies to. |
+| No breaking change | The notes name none. |
+| No release notes read | There were no notes, or the update was not looked at in a run that wrote summaries. |
+
+The page is a file that `report.ts` writes from the session, and a workflow uploads it as an artifact that is not put into an archive, which GitHub opens in the browser from a link. The jobs are in [Updating](#updating): `pages` and `page`. The link is in the description, in bold at the top of the section "What changes", which stands right under the first sentence and before the table of the updates. It opens the page in the same tab, for anyone who can read the repository and is signed in, and for as long as GitHub keeps the artifacts of the run: 90 days unless your repository says otherwise. After that the lines in the description are what is left. A pull request that is rebuilt gets a new page and a new link, and one that a run leaves as it is keeps the link it has. Run the skill by hand, and there is no page: the description has its lines, and no link. The workflow that fixes writes a page as well, for a dependency it takes out of its group, which keeps the summary it had there.
+
+The page always has the same shape, and what folds and opens in it is HTML alone: it runs no script. It is the template `templates/report.html`, drawn with the stylesheet `assets/report.css`, and the script fills in what the template names and nothing else. Edit the two to change what the page shows or how it looks. The design follows PrAha's design system, with the tokens and the rules of the diagrams of the [diagram-writer](../diagram-writer) plugin: flat, on white, and with colour only where there is something for you to look at, which is always said in words as well.
+
+A summary is a reading of text that others wrote, so it is handled as text and never as more:
+
+- The `reviewer` agent writes it, and has no tool to change anything. Claude copies it into a file, and `review.ts` takes from that file only what a summary is: a dependency of the group, one of the four marks, and sentences up to a length.
+- In a description, a summary links nothing, mentions nobody and refers to no issue, whatever it says: what GitHub would turn into a link is taken apart. It cannot write one of this plugin's markers either.
+- The link to the notes is not part of a summary. The scripts make it, of the repository Renovate names as the source of the dependency and of where they read its notes, so it leads to that repository on github.com and nowhere else, whatever the agent or the session says.
+- The page is written in a job of its own, after the one Claude ran in, from the template, with every text escaped. It loads nothing and runs nothing, and says so to the browser with a content security policy, so it is safe to open whatever the release notes of a dependency said.
+- Nothing is decided from a summary. What is held back, and what may merge on its own, is decided as before.
+
+What it cannot be is checked: a summary says what the notes say, as the agent read them, and the notes can be wrong or written to mislead. The description and the page say so. Read the notes of a dependency before you rely on a line about it.
+
+A pull request that is rebuilt keeps the summaries of the updates it already held, so that a run which reviews two new updates of a group still shows what the other twenty change. They are kept in the marker of the description. A group that was opened before the plugin wrote summaries has every update looked at once more the next time it is rebuilt, and shows none until then. A pull request of a single dependency from before shows none.
+
 ### Fixing
 
 1. **Read the state**: A script reads the pull request and the checks its base branch requires, saves the logs of the failed steps, and counts what was tried before. A log GitHub does not serve yet is asked for again, and the summary says why when none could be saved. It goes on when a required check failed, and for an update that was held back until the code is changed.
 2. **Find out what broke**: Claude reproduces the failure in a worktree, and the `investigator` agent works out which update caused it, from the logs, the release notes and by setting updates back one at a time.
 3. **Decide**: The failed jobs are run once more when the failure is unrelated. Otherwise each dependency that broke the checks is isolated.
 4. **Fix**: In the isolated pull request, Claude applies the update, then changes the code so that the checks pass. The `verifier` agent, which is not told what was changed or why, checks that the change adapts the code to the new version rather than weakening a test, a rule or a check.
-5. **Publish**: The isolated pull request is opened with two commits, the update and the fix, and with what was found in its description.
+5. **Publish**: The isolated pull request is opened with two commits, the update and the fix, and with what was found in its description: see [What was found out about an isolated update](#what-was-found-out-about-an-isolated-update).
 
 For an update that was held back until the code is changed, steps 2 and 3 are short: the pull request is already an isolated one, and its description says which places have to change. Claude checks them against the code and the release notes, makes the change, and runs the checks of the project that cover it. The fix is pushed to the pull request as a second commit, with a comment that says what was changed and what no check could confirm.
 
@@ -497,6 +665,7 @@ The publish job holds the token that can push, so it decides from the commits th
 - A file under `.github/` is only changed in the versions its updates move, for the reason [above](#files-under-github): on each changed line, what differs is a version one of the updates of that file moves away from, replaced by one that update moves to. That a line only differs in something that looks like a version is not enough, because an address or a condition can be written with a number in it. An action is only moved to a commit that a tag or a branch of its repository points to, a commit named anywhere else is refused, and a line does not lose the commit or the digest it is pinned to.
 - The updates a session that fixes goes by are the ones of the pull request it is about, as GitHub has them, and what it opens is for those updates, on a branch named for its dependency the way this plugin names them, with labels it has. The updates of a session that updates are its own word: they stand in the description of the pull request, for you to read. So is whether the Renovate configuration lets a group merge on its own: the publish job reads what the commit of a group changes, and not the configuration.
 - What a session is, and which pull request a fix is about, is what the workflow says and not what the session says: the workflow that fixes passes `--pull-request`, without which only a session that updates is accepted. A session that was prepared next to the code of a dependency can therefore not pass for one that only changed versions, and cannot name another group than the one that failed. A branch is looked up among the open pull requests into the base branch, and a session that fixes can only open isolated pull requests and act on the pull request it is about: it cannot close, rebuild or push to another one.
+- The page of a pull request is not taken from the prepare job. `report.ts` writes it in a job of its own, from the template of this plugin, and uploads it under the name of its file, replacing an artifact of that name. `publish.ts` takes from the list of the artifacts only the number of the run and of the artifact with that name, makes the address for this repository itself, and is given the list only when every page was written. The summaries themselves are the session's word, like the updates: they are shown, as text, and nothing is decided from them.
 - The base branch is the default branch, or the one you pass to `publish.ts` with `--base`. A pull request into another branch is not touched by a run for this one, also when the same account opened it. `plan.ts` and `fetch-state.ts` take the same option, and a session for another branch than the one `publish.ts` publishes to is refused. A branch is only replaced when this plugin pushed what is on it, and it is built on the commit the session began on, which is refused when the files under `.github/` of the base branch have changed since.
 
 #### Whose pull requests

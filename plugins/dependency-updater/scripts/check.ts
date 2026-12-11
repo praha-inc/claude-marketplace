@@ -79,10 +79,8 @@ process.exitCode = await main(() => {
     problems.push('The updates of this pull request move locked versions only, and no lock file is changed.');
   }
   // What was taken out of the group goes into a pull request of its own, and must not be applied here as well.
-  const kept = new Set(data.updates.map((update) => `${update.packageFile}|${update.currentValue ?? ''}|${update.newValue ?? ''}|${update.newDigest ?? ''}`));
   for (const update of data.withheld) {
-    const sameMove = kept.has(`${update.packageFile}|${update.currentValue ?? ''}|${update.newValue ?? ''}|${update.newDigest ?? ''}`);
-    if (!sameMove && changed.includes(update.packageFile) && moves(patchOf(worktree, start, tree, update.packageFile), update)) {
+    if (changed.includes(update.packageFile) && moves(patchOf(worktree, start, tree, update.packageFile), update, data.updates)) {
       problems.push(`${update.depName} in ${update.packageFile} was taken out of this pull request, but is updated here all the same. Set its declaration back to ${update.currentValue ?? update.currentDigest ?? 'what it was'}, and update the lock file again.`);
     }
   }

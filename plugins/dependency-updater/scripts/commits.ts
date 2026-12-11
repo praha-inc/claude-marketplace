@@ -132,22 +132,43 @@ const hunksOf = (patch: string): { removed: string[]; added: string[] }[] => {
   return hunks;
 };
 
+/** Whether a line names a dependency: its name, and not as a part of a longer one. */
+const names = (line: string, depName: string): boolean => {
+  const name = depName.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+  return new RegExp(String.raw`(?<![\w.@/-])${name}(?![\w.-])`).test(line);
+};
+
 /**
  * Whether a patch of the file an update is declared in moves a version the way the update
  * says: a line that holds a version the update moves away from is replaced by one that
  * holds a version it moves to. It is how an update is found to be applied, and how one that
  * was taken out of a group is found to be applied all the same.
+ *
+ * Two dependencies of one file can move between the same versions, as two actions that
+ * both go from `v6` to `v7` do. So a line that names the dependency of the update is its
+ * move, and a line that does not is the move of another dependency the pull request keeps
+ * (`kept`) when it names that one, or when it names neither and that one moves the same way.
  */
-export const moves = (patch: string, update: Update): boolean => {
+export const moves = (patch: string, update: Update, kept: Update[] = []): boolean => {
   const [expected] = expectedOf([update], update.packageFile);
   if (expected === undefined) {
     return false;
   }
+  const movedBy = (wanted: Expected[number], line: string, next: string): boolean => {
+    const before = versionsIn(line);
+    return before.some((version) => wanted.from.has(version)) && versionsIn(next).some((version) => wanted.to.has(version) && !before.includes(version));
+  };
+  const others = kept.filter((other) => other.packageFile === update.packageFile && other.depName !== update.depName);
   return hunksOf(patch).some(({ removed, added }) => {
     return removed.some((line, index) => {
       const next = added[index] ?? '';
-      const before = versionsIn(line);
-      return before.some((version) => expected.from.has(version)) && versionsIn(next).some((version) => expected.to.has(version) && !before.includes(version));
+      if (!movedBy(expected, line, next)) {
+        return false;
+      }
+      return names(line, update.depName) || !others.some((other) => {
+        const [theirs] = expectedOf([other], other.packageFile);
+        return names(line, other.depName) || (theirs !== undefined && movedBy(theirs, line, next));
+      });
     });
   });
 };

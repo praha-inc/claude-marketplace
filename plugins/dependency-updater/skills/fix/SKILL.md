@@ -134,7 +134,7 @@ Read `instructionFile`. A person is waiting for what you do with it.
 | Something that has nothing to do with the dependency updates of this pull request | Not done: `decide.ts reply`. |
 
 - A fix a person asked for does not count towards the fixes that are made on their own.
-- When someone else pushed to the pull request (`untouched` is false), it is never rebuilt, and nothing is taken out of it: a change is added on top of it as a fix, and what cannot be done that way is answered.
+- When someone else pushed to the pull request (`untouched` is false), it is never rebuilt, and nothing is taken out of it: a change is added on top of it as a fix, and what cannot be done that way is answered. Do not advise closing the pull request to get a new one, in this answer or in any other: an individual pull request that is closed without merging turns that version down, and it is not opened again.
 - When the instruction cannot be carried out (what it needs is not `allowed`, the fixer gave up, a group cannot be rebuilt without the dependency), answer it: `decide.ts reply`, and write `detailsFile` as `{ "problem": ["…"], "cause": ["…"], "left": ["…"] }` with what was tried, why it did not work, and what the person can do. `left` is required. Where step 3c says to hand the pull request over, this is what you do instead: a pull request is only handed over when its checks failed. Then go to step 6.
 
 The fixer keeps to what a fix may do also when the instruction asks for more: tests are not weakened, and files under `.github/` are not changed beyond the versions of the updates. Say so in the answer when that is why something was not done.

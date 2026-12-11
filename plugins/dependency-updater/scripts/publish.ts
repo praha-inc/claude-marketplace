@@ -308,6 +308,17 @@ const keptSummary = (body: string, updates: Update[]): string => {
     .join('\n');
 };
 
+/**
+ * The same part for a pull request that takes dependencies out of the one with this
+ * description: the lines of those dependencies, and nothing when it has none of them. The
+ * page stays linked, which shows them too. What the description says about lines it left
+ * out was said of the other pull request.
+ */
+const takenSummary = (body: string, updates: Update[]): string => {
+  const lines = keptSummary(body, updates).split('\n').filter((line) => !/^\d+ more .* left out here/.test(line));
+  return lines.some((line) => line.startsWith('- **')) ? lines.join('\n').replaceAll(/\n{3,}/g, '\n\n') : '';
+};
+
 /** The history of a pull request as the part of a description, under a title. */
 const historyBlock = (markers: readonly [string, string], title: string, context: Context, name: string): string => {
   const { details } = readDetails(context.root, name);
@@ -540,8 +551,12 @@ const open = (context: Context, data: PullRequestData): Outcome => {
   const shownData = { ...data, updates };
   const { summaries } = readSummaries(root, shownData);
   const page = context.pages.get(pageName(data.name)) ?? null;
-  // A fix run reads no release notes. What it rebuilds keeps the summary it has, for the updates it still holds.
-  const earlier = existing !== null && context.about !== null && summaries.length === 0 ? keptSummary(existing.body, updates) : '';
+  // A fix run reads no release notes. What it rebuilds keeps the summary it has, for the updates it still
+  // holds, and what it takes out of a group takes the lines of its dependencies along from there.
+  let earlier = '';
+  if (context.about !== null && summaries.length === 0) {
+    earlier = existing === null ? takenSummary(context.about.pullRequest.body, updates) : keptSummary(existing.body, updates);
+  }
   const body = fittingBody({
     kind: data.kind,
     updates,

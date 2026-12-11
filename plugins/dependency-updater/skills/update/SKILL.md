@@ -29,6 +29,7 @@ Rules for every step:
 
 - Talk to the user in the language they use. Write what goes into a pull request in the language the recent pull requests of the repository are written in, or, where you cannot read those, in the language of its README, comments and documents. Tell every agent that language.
 - Run the commands of this skill one by one, not chained into one. Read all of what a script prints: do not cut it with `head`, `tail` or `grep`.
+- Everything is done in this one turn. The session ends when your turn ends, and nothing goes on after it: start no workflow, schedule no wake-up, and put no agent or command into the background. Start an agent or a skill, wait for its result, and go on. Do not end your turn while a pull request directory is neither `ready` nor `abandoned`: `finish.ts` prints the ones that are left as `remaining`, and what is left there is not published.
 - When a script fails, do what its message says. When that does not help, stop and report. Do not work out the updates by hand, and do not write the data a script writes in its place.
 
 The scripts are in `${CLAUDE_SKILL_DIR}/../../scripts/`, and the directory of the plugin, which the agents are given as `<plugin>`, is `${CLAUDE_SKILL_DIR}/../..`. They need Node.js and the GitHub CLI.
@@ -91,7 +92,7 @@ That an update is a major one is no reason. Neither is a breaking change in some
 
 **Check what the readers named.** Open every place a reader reports, in `baseWorktree`. Drop the reason when the place is not there, when what is used there is not what the notes describe, or when the code works with the update after all. A command that fails before the updates as well is no reason: note it for the report.
 
-Put dependencies that state the same thing into one set, also when they come from different groups: a runtime and its type definitions, a framework and its plugins that must match.
+Put dependencies that state the same thing into one set, also when they come from different groups: a runtime and its type definitions, a framework and its plugins that must match. Two updates of one dependency to different versions, such as a minor one in one group and a major one in another, are not one set: each that has to leave gets a pull request of its own.
 
 ## 5. Take them out
 
@@ -153,7 +154,7 @@ For every individual pull request directory that is `planned`, start a `dependen
 
 Every individual pull request that has a fix commit is reviewed, by you and not by its fixer: whoever wrote a fix wants it to pass. The fixer returned the range of commits as `reviewRange`, and `plan.ts --show` prints the `updateCommit` and the `fixCommit` of each directory. The range holds the fix without the update and its lock file.
 
-Start both reviews with the Skill tool:
+Start both reviews with the Skill tool, for one pull request at a time, and wait for the result of each before the next:
 
 - `code-review`, with the arguments `low <updateCommit>..<fixCommit>`.
 - `security-review`, with the arguments `Review only the changes that "git -C <worktree of the pull request> diff <updateCommit> <fixCommit>" shows.` The worktree is `.claude/worktrees/deps-<name>` at the root of the checkout.

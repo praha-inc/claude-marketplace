@@ -192,7 +192,7 @@ jobs:
           claude_args: |
             --plugin-dir "${{ github.workspace }}/.claude-marketplace/plugins/dependency-updater"
             --allowedTools "Skill,Agent,Read,Write,Edit,Glob,Grep,Bash(node:*),Bash(git:*),Bash(pnpm:*)"
-            --disallowedTools "Read(//proc/**)"
+            --disallowedTools "Read(//proc/**),Workflow,ScheduleWakeup,CronCreate"
 
       # Which pull requests of the run have a page that says what their updates change.
       - name: List the pages
@@ -299,7 +299,7 @@ jobs:
 - `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` have to be longer than your scripts take. Without them, a command inside an agent is stopped after 120 seconds.
 - The plugin is loaded from the checkout, with `--plugin-dir`, so that Claude and the publish job run the same scripts. `sparse-checkout` leaves the other plugins of the marketplace out of the job.
 - The allowed tools are what the skill needs: `node` to run the scripts of the plugin, `git` for the worktrees, `Agent` for the agents that read and run, and the package manager as a whole, because the dependencies are installed and your scripts are run. Replace `Bash(pnpm:*)` with yours, and add what your scripts are started with when it is something else.
-- `--disallowedTools "Read(//proc/**)"` keeps Claude from reading the environment of a process, which is where the token of the step is.
+- `--disallowedTools` names `Read(//proc/**)`, which keeps Claude from reading the environment of a process, where the token of the step is, and the tools that put work off until later (`Workflow`, `ScheduleWakeup`, `CronCreate`). Nothing is later in a job: what is not finished when Claude ends its turn is not published, and the publish job says so with a warning.
 - Renovate looks up releases on github.com with the token of the job (`GH_TOKEN`), which it needs for GitHub Actions and for presets it loads from a repository, and the release notes are read with the same token. For a private registry, pass Renovate its credentials through the environment, for example `RENOVATE_HOST_RULES`.
 - Both checkouts fetch the whole history, because the commits are built on the commit the run began on.
 - If your scripts read a file that git ignores, such as an `.env` that a step of the job writes, name it in the environment variable `DEPENDENCY_UPDATER_COPY` of the step that runs Claude, as a path from the root of the repository, one on a line. The scripts run in git worktrees, which only hold what is committed, and each worktree gets a copy of the file. The code of the updated dependencies runs next to the copy and can read it, so do not name a file that holds a secret.
@@ -415,7 +415,7 @@ jobs:
             --permission-mode auto
             --plugin-dir "${{ github.workspace }}/.claude-marketplace/plugins/dependency-updater"
             --allowedTools "Skill,Agent,Read,Write,Edit,Glob,Grep,Bash(node:*),Bash(git:*),Bash(pnpm:*)"
-            --disallowedTools "Read(//proc/**)"
+            --disallowedTools "Read(//proc/**),Workflow,ScheduleWakeup,CronCreate"
 
       - name: Look for data to publish
         id: data

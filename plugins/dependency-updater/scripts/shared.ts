@@ -1,14 +1,14 @@
 /**
- * Shared helpers for the dependency-updater scripts: running `git` and `gh`, the hidden
- * marker that carries the state of a pull request, and the session file through which the
- * scripts and the skills hand work to each other.
+ * Shared by the dependency-updater scripts: the shapes of the data they hand to each other,
+ * where that data lives, running `git` and `gh`, the hidden marker that carries the state of
+ * a pull request, and the worktrees the work is done in.
  *
  * Nothing is remembered between runs except on GitHub: what a pull request of this plugin
  * holds is read back from the marker in its description, and what was tried on it from the
- * markers in its comments.
+ * markers in its comments. The data directory is for one run.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
@@ -29,195 +29,121 @@ export type Update = {
 };
 
 /**
- * How the changes of a dependency between two versions bear on the repository, as the review
- * found it: `affected` when a change its release notes name applies to a place in the
- * repository, `breaking` when they name changes that break code and none of them was found
- * to apply, `none` when they name no such change, and `unknown` when there were no notes or
- * nobody read them.
+ * How the changes of a dependency between two versions bear on the repository: `affected`
+ * when a change its release notes name applies to a place in the repository, `breaking` when
+ * they name changes that break code and none was found to apply, `none` when they name no
+ * such change, and `unknown` when there were no notes to read.
  */
 export type Impact = 'affected' | 'breaking' | 'none' | 'unknown';
 
 /** The names a repository keeps its changelog under, at its root, in the order they are looked for. */
 export const CHANGELOG_FILES = ['CHANGELOG.md', 'HISTORY.md', 'History.md', 'CHANGES.md'] as const;
 
-/**
- * Where the maintainers of a dependency wrote what changed between two versions: the
- * releases of its repository on GitHub, or the changelog at the root of that repository.
- */
+/** Where the notes of a dependency were read: the releases of its repository on GitHub, or the changelog at its root. */
 export type NotesSource = 'releases' | (typeof CHANGELOG_FILES)[number];
 
-/**
- * What an update of a dependency changes, for the person who reads its pull request: a line
- * for the description, and the points and places the page of the pull request shows.
- *
- * The text comes from a reading of release notes, which people outside the repository wrote.
- * It is shown and never acted on, and summaries.ts decides how it is written into Markdown
- * and HTML. Read the summaries of a session or of a marker with `summariesOf` of that file,
- * and never as they are.
- */
-export type Summary = {
-  depName: string;
-  impact: Impact;
-  headline: string;
-  /** What changed between the two versions, the changes that break code first. */
-  changes: string[];
-  /** For `affected`: where the repository uses what changed, and what has to change there. */
-  places: string[];
-  /** The versions the summary describes, as `targetKey` writes them. One of another version says nothing about an update. */
-  targets: string[];
-  /**
-   * Where the notes the summary was written from were read, which is what a reader is sent
-   * to. review.ts sets it from what units.ts read, and never from what a summary says.
-   * Absent when no notes were found.
-   */
-  notesSource?: NotesSource;
-};
+/** `group` holds the updates Renovate puts on one branch. `individual` holds dependencies that were taken out of a group. */
+export type Kind = 'group' | 'individual';
 
-/** `hold`: why the review of a group held an update back. `fix`: what broke with an update, and what was changed for it. */
-export type InvestigationKind = 'hold' | 'fix';
-
-/**
- * What was found out about the update of an isolated pull request, in parts that are the
- * same for every pull request: investigation.ts names them. Like a summary, it comes from a
- * session that reads text others wrote. Read one a session or a marker holds with
- * `investigationOf` of that file, and never as it is.
- */
-export type Investigation = {
-  kind: InvestigationKind;
-  /** The sentences of each part, by the key of the part. */
-  parts: Record<string, string[]>;
-};
-
-/**
- * `group` holds the updates Renovate puts on one branch. `isolated` holds one dependency
- * that was taken out of a group: because it broke the checks of the group, together with
- * the changes that make it pass, or because the review of the group held it back for a
- * person to decide.
- */
-export type PullRequestKind = 'group' | 'isolated';
+/** Why a dependency is in a pull request of its own, and not in its group. */
+export const REASONS = ['failed', 'implicit', 'breaking', 'deprecated', 'decision', 'requested'] as const;
+export type Reason = (typeof REASONS)[number];
 
 /** What the marker in the description of a pull request records. */
 export type Marker = {
-  version: 1;
-  kind: PullRequestKind;
-  branch: string;
-  title: string;
-  labels: string[];
-  automerge: boolean;
+  version: 2;
+  kind: Kind;
   updates: Update[];
   /** The commit this plugin pushed last. A head that differs means someone else pushed. */
   head: string;
-  /** For a group: its updates were looked at one by one before they were applied. */
-  reviewed?: boolean;
-  /** For a group: that look was one that says what each update changes. Without it, the updates are looked at once more when the group is rebuilt. */
-  summarised?: boolean;
-  /** For an isolated pull request: the review of its group held the update back. */
-  held?: boolean;
-  /**
-   * For a held pull request: it is held because the code of the repository has to change
-   * with the update, and for nothing else. The `fix` skill makes that change, also when the
-   * checks pass. One that is held for another reason waits for a decision.
-   */
-  needsFix?: boolean;
-  /** What the updates change, as their review summarised it. Kept here so that a later run can show it again without a second review. */
-  summaries?: Summary[];
-  /** For an isolated pull request: what was found out about its update. Kept here so that a later run can write it again, and the `fix` skill start from it. */
-  investigation?: Investigation;
+  /** Whether the pull request was asked to merge on its own. */
+  automerge: boolean;
+  /** The pull request holds changes besides its updates. */
+  fixed?: boolean;
+  /** For an individual pull request: why it was taken out of its group. */
+  reason?: Reason;
+  /** For an individual pull request: it was opened although the scripts of the repository do not pass. */
+  unresolved?: boolean;
 };
 
-/** The look each update of a group gets before it is applied, which review.ts records. */
-export type Review = {
-  /** Whether the result was recorded. `verify` waits for it. */
-  done: boolean;
-  /**
-   * The keys of the updates to look at: the ones the pull request of the group did not hold
-   * when it was last reviewed.
-   */
-  pending: string[];
-};
+/**
+ * What publish.ts does with a pull request directory: `open` creates a pull request or
+ * rebuilds the branch of one, `push` adds a fix to one, `rebase` moves one onto the base
+ * branch, `close` closes one, `rerun` runs its failed jobs again, and `comment` leaves a
+ * comment, to hand it over to a person or to answer an instruction.
+ */
+export type ActionType = 'open' | 'push' | 'rebase' | 'close' | 'rerun' | 'comment';
 
-export type ActionStatus = 'pending' | 'prepared' | 'failed';
+/**
+ * How far a pull request directory is: `pending` is not begun, `planned` knows which updates
+ * it holds and why, `built` (an individual pull request) has its fix and waits for the
+ * review, `ready` can be published, and `abandoned` was given up for this run.
+ */
+export type Status = 'pending' | 'planned' | 'built' | 'ready' | 'abandoned';
 
-type ActionBase = {
-  id: string;
-  status: ActionStatus;
-  /** Why the action failed, or why it is there, for the person who reads the result. */
+/** The release notes of one dependency, as notes.ts saved them. */
+export type NotesEntry = {
+  depName: string;
+  /** The version the repository has, and the one the update leads to, as Renovate wrote them. */
+  from: string;
+  to: string;
+  updateType: string;
+  /** The file the notes were saved to, as a path from the pull request directory, or null when there are none to read. */
+  file: string | null;
+  /** Why there is no file, or what the file leaves out. */
   note: string | null;
+  /** Where the notes were read, or null when there are none. */
+  source: NotesSource | null;
+  /** The length of the file, in characters. */
+  size: number;
 };
 
-/** Create a pull request, or rebuild the branch of one, from the base branch. */
-export type OpenAction = ActionBase & {
-  type: 'open';
-  kind: PullRequestKind;
+/** The share of the release notes of a pull request that one reader reads. */
+export type Unit = {
+  id: string;
+  dependencies: string[];
+  /** The file that tells the reader what to read, as a path from the pull request directory. */
+  file: string;
+  /** The file the reader writes its summaries to, likewise. */
+  summaryFile: string;
+  /** The length of the notes of the unit, in characters. */
+  size: number;
+};
+
+/** One pull request directory: everything publish.ts needs to create or change one pull request. */
+export type PullRequestData = {
+  /** The name of the directory, made from the branch. */
+  name: string;
+  action: ActionType;
+  kind: Kind;
   branch: string;
   title: string;
   labels: string[];
-  automerge: boolean;
+  /** `configured`: the Renovate configuration lets every update merge on its own. `wanted`: finish.ts asks for it. */
+  automerge: { configured: boolean; wanted: boolean };
   updates: Update[];
-  /** The pull request whose branch is rebuilt, or null to create one. */
+  /** For a group: the updates that were taken out of it in this run, which must not be applied with it. */
+  withheld: Update[];
+  /** The pull request that is changed, or null to create one. */
   pullRequest: number | null;
-  /**
-   * The message of the commit that follows the update: set by work.ts when it found changes
-   * for one, and by plan.ts when it rebuilds an isolated pull request that had such a commit.
-   */
-  fixMessage: string | null;
-  /** For a group of an `update` session: the review of its updates. */
-  review?: Review;
-  /**
-   * For a group: the keys of the updates its review took out. They are not applied with
-   * the group, which `verify` checks.
-   */
-  withheld?: string[];
-  /** For an isolated pull request: the review of its group held the update back. */
-  held?: boolean;
-  /** For a held pull request: the code of the repository has to change with the update, and nothing else holds it. */
-  needsFix?: boolean;
-  /** What the updates change: carried over from the pull request that is rebuilt, and recorded by review.ts for the updates it looked at. */
-  summaries?: Summary[];
-  /** For an isolated pull request: what was found out about its update. Carried over from the one that is rebuilt, and recorded by work.ts when the action ends. */
-  investigation?: Investigation;
-};
-
-/** Add a commit to the branch of an isolated pull request. */
-export type FixAction = ActionBase & {
-  type: 'fix';
-  pullRequest: number;
-  branch: string;
-  /** The head the fix was written on. The fix is not pushed onto another one. */
-  head: string;
-  fixMessage: string | null;
-  /** What the fix is for and what it changes, which work.ts records when the action ends. Posted with the fix. */
-  investigation?: Investigation;
-};
-
-/** Move the commits of a pull request onto the base branch, without changing them. */
-export type RebaseAction = ActionBase & {
-  type: 'rebase';
-  pullRequest: number;
-  branch: string;
-  head: string;
-};
-
-export type CloseAction = ActionBase & {
-  type: 'close';
-  pullRequest: number;
-  branch: string;
-  reason: string;
-};
-
-export type RerunAction = ActionBase & {
-  type: 'rerun';
-  pullRequest: number;
+  /** The head of that pull request when the data was made. */
+  head: string | null;
+  reason: Reason | null;
+  unresolved: boolean;
+  notes: NotesEntry[];
+  units: Unit[];
+  status: Status;
+  /** Why the directory is there, why it was abandoned, or what a `close` says. */
+  note: string | null;
+  /** The commits in the worktree: where it started, the update, and the fix. */
+  commits: { start: string | null; update: string | null; fix: string | null };
+  /** The subject of the fix commit. */
+  fixSubject: string | null;
+  /** For a `comment`: `hand-over` gives the pull request to a person, `reply` answers an instruction. */
+  comment: 'hand-over' | 'reply' | null;
+  /** For a `rerun`: the workflow runs whose failed jobs are run again. */
   runs: number[];
 };
-
-/** Hand a pull request over to a person, with what was found. */
-export type CommentAction = ActionBase & {
-  type: 'comment';
-  pullRequest: number;
-};
-
-export type Action = OpenAction | FixAction | RebaseAction | CloseAction | RerunAction | CommentAction;
 
 export type FailingCheck = {
   name: string;
@@ -233,102 +159,79 @@ export type FailingCheck = {
   logProblem?: string | undefined;
 };
 
-export type SessionPullRequest = {
-  number: number;
+/** What state.ts read of the pull request a `fix` run is about. */
+export type FixState = {
+  /** The name of the pull request directory of that pull request. */
+  name: string;
   url: string;
   head: string;
-  marker: Marker;
+  /** Whether the head is the commit this plugin pushed last. */
+  untouched: boolean;
+  /** Whether a person asked for something in a comment. */
+  instructed: boolean;
+  /** What they asked for, or null. */
+  instruction: string | null;
   failingChecks: FailingCheck[];
-  /** How many fixes were pushed to the pull request so far. */
-  fixAttempts: number;
+  /** How many fixes that started from failed checks were pushed so far. */
+  autoFixes: number;
   /** Whether the failed jobs of this head were already run a second time. */
   rerunDone: boolean;
+  /** What decide.ts accepts for this pull request. Handing it over is always possible. */
+  allowed: { rerun: boolean; fix: boolean; split: boolean; rebuild: boolean };
 };
 
-export type Session = {
+/** What a run is: written once, by plan.ts or state.ts. */
+export type Run = {
   tool: 'dependency-updater';
-  version: 1;
+  version: 2;
   kind: 'update' | 'fix';
-  /**
-   * Who publishes the result: `skill` when the skill runs publish.ts itself, `caller` when
-   * something else does, such as a later job that holds the token to write with.
-   */
-  publish: 'skill' | 'caller';
   /** `owner/name`, which publish.ts compares with the repository it is run in. */
   repository: string;
-  /**
-   * The account whose pull requests the session took for this plugin's own. publish.ts
-   * compares it with the account it writes as: a session that was planned around the pull
-   * requests of another account knows nothing of the ones this plugin has.
-   */
-  author: string;
   baseRef: string;
+  /** The commit of the base branch every new branch of the run is built on. */
   baseSha: string;
-  /**
-   * The version of Renovate the session began with. The latest one is run unless one is
-   * named, and a release in the middle of a session must not change what an update is
-   * checked against.
-   */
   renovateVersion: string;
-  /** The keys of every update Renovate found on the base branch, which work.ts compares with. */
-  baseline: string[];
-  /** The pull request a `fix` session is about. */
-  pullRequest: SessionPullRequest | null;
-  /**
-   * For a `fix` session: files that git ignores and the checkout has, as paths from the root
-   * of the repository, which each worktree of the session gets a copy of. A new worktree
-   * holds what is committed and nothing else, and what the project runs may read more.
-   */
-  worktreeFiles?: string[];
-  actions: Action[];
+  /** The pull request a `fix` run is about. */
+  pullRequest: number | null;
+  fix: FixState | null;
+  /** What plan.ts printed, for a run that is resumed. */
+  plan?: Record<string, unknown>;
 };
 
-/** The start of the name of the temporary directory that holds a session. */
-export const SESSION_DIRECTORY_PREFIX = 'dependency-updater-';
+/** The data directory, and where the worktrees of a run go, from the root of the checkout. */
+export const DATA_DIRECTORY = path.join('.claude', 'deps');
+const WORKTREES_DIRECTORY = path.join('.claude', 'worktrees');
+const WORKTREE_PREFIX = 'deps-';
 
-const SESSION_FILE_NAME = 'session.json';
+/** The name of the worktree at the base commit, which the readers search and Renovate runs in. */
+export const BASE_NAME = 'base';
 
-/** The name of the directory that marks, while it exists, that a command is changing the session file. */
-const SESSION_LOCK_NAME = 'session.lock';
+/** How many fixes that start from failed checks are pushed to one pull request before it is handed to a person. */
+export const MAX_AUTO_FIXES = 2;
 
-/** How long a command waits for another one to finish changing the session, and after how long a lock is taken for left behind, in milliseconds. */
-const LOCK_WAIT = 30_000;
-const LOCK_STALE = 10_000;
-
-/** The name of the file that keeps what the script that started the session printed. */
-const SUMMARY_FILE_NAME = 'summary.json';
-
-/** The name of the file in the directory of a session where stop-hook.ts counts the stops it blocked. */
-export const STOP_BLOCKS_FILE_NAME = 'stop-blocks';
-
-/** The name of the file publish.ts leaves in the directory of a session it published, which stop-hook.ts looks for. */
-export const PUBLISHED_FILE_NAME = 'published';
+/** What a comment starts with to give this plugin an instruction. */
+export const TRIGGER = '/deps';
 
 /**
  * The markers of the comments this plugin leaves, by which later runs tell what was tried.
- * A rerun, a hand-over and the taking out of updates name the commit they were about: a
- * branch that was rebuilt since has checks that were never run a second time, and holds
- * updates nobody was asked to look at or to take out.
+ * A rerun and a hand-over name the commit they were about: a branch that changed since has
+ * checks that were never run a second time, and nobody was asked to look at it.
  */
-const HAND_OVER_START = '<!-- dependency-updater:hand-over ';
-
 export const COMMENT_MARKERS = {
-  fix: '<!-- dependency-updater:attempt:fix -->',
-  /** Names the commit the updates were taken out of, so that it is not looked at again. */
-  isolate: (head: string): string => `<!-- dependency-updater:attempt:isolate ${head} -->`,
-  handOver: (head: string): string => `${HAND_OVER_START}${head} -->`,
-  /** What every hand-over starts with, whichever commit it was written for. */
-  handOverStart: HAND_OVER_START,
-  rerun: (head: string): string => `<!-- dependency-updater:attempt:rerun ${head} -->`,
+  fixAuto: '<!-- dependency-updater:fix:auto -->',
+  fixRequested: '<!-- dependency-updater:fix:requested -->',
+  rerun: (head: string): string => `<!-- dependency-updater:rerun ${head} -->`,
+  handOver: (head: string): string => `<!-- dependency-updater:hand-over ${head} -->`,
 } as const;
 
-/** How many times a fix is tried on one isolated pull request before it is handed to a person. */
-export const MAX_FIX_ATTEMPTS = 2;
+const MARKER = /<!-- dependency-updater:state:v2:([A-Za-z0-9+/=]+) -->/;
 
-const MARKER = /<!-- dependency-updater:state:v1:([A-Za-z0-9+/=]+) -->/;
-
-/** The ids work.ts and decide.ts hand out. One of another form would name files outside the session. */
-const ACTION_ID = /^a\d+$/;
+/** What stands around the parts of a description that publish.ts writes anew or keeps as they are. */
+export const BLOCKS = {
+  summary: ['<!-- dependency-updater:summary -->', '<!-- /dependency-updater:summary -->'],
+  details: ['<!-- dependency-updater:details -->', '<!-- /dependency-updater:details -->'],
+  fix: ['<!-- dependency-updater:latest-fix -->', '<!-- /dependency-updater:latest-fix -->'],
+} as const;
 
 export const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -353,18 +256,19 @@ export const isUpdate = (value: unknown): value is Update => {
     && isNullableString(value['sourceUrl']);
 };
 
+export const isReason = (value: unknown): value is Reason => {
+  return typeof value === 'string' && (REASONS as readonly string[]).includes(value);
+};
+
 const isMarker = (value: unknown): value is Marker => {
   return isRecord(value)
-    && value['version'] === 1
-    && (value['kind'] === 'group' || value['kind'] === 'isolated')
-    && typeof value['branch'] === 'string'
-    && typeof value['title'] === 'string'
+    && value['version'] === 2
+    && (value['kind'] === 'group' || value['kind'] === 'individual')
     && typeof value['automerge'] === 'boolean'
     && typeof value['head'] === 'string'
-    && Array.isArray(value['labels'])
-    && value['labels'].every((label) => typeof label === 'string')
     && Array.isArray(value['updates'])
-    && value['updates'].every((update) => isUpdate(update));
+    && value['updates'].every((update) => isUpdate(update))
+    && (value['reason'] === undefined || isReason(value['reason']));
 };
 
 /**
@@ -374,7 +278,7 @@ const isMarker = (value: unknown): value is Marker => {
  */
 export const encodeMarker = (marker: Marker): string => {
   const encoded = deflateRawSync(Buffer.from(JSON.stringify(marker), 'utf8')).toString('base64');
-  return `<!-- dependency-updater:state:v1:${encoded} -->`;
+  return `<!-- dependency-updater:state:v2:${encoded} -->`;
 };
 
 /**
@@ -395,67 +299,25 @@ export const decodeMarker = (body: string): Marker | null => {
   }
 };
 
-/** The line the description ends on, before the marker. What a person or the `fix` skill wrote stands above it. */
-export const FOOTER_START = '---\n<sub>Created by dependency-updater';
-
-/** What stands around the part of a description that summarises its updates, which publish.ts writes anew each time. */
-export const SUMMARY_START = '<!-- dependency-updater:summary -->';
-export const SUMMARY_END = '<!-- /dependency-updater:summary -->';
-
-/** What stands around the part of a description that says what was found out about its update, which publish.ts writes anew each time. */
-export const INVESTIGATION_START = '<!-- dependency-updater:investigation -->';
-export const INVESTIGATION_END = '<!-- /dependency-updater:investigation -->';
-
-/** The part of a description between two of this plugin's markers, with the markers, or nothing. */
-const blockOf = (body: string, first: string, last: string): string => {
-  const start = body.indexOf(first);
-  const end = body.indexOf(last, start + 1);
-  return start === -1 || end === -1 ? '' : body.slice(start, end + last.length);
-};
-
-/** The part of a description that summarises its updates, with what stands around it, or nothing. */
-export const summaryBlockOf = (body: string): string => blockOf(body, SUMMARY_START, SUMMARY_END);
-
-/**
- * The notes in a description publish.ts rendered: what stands between the table of the
- * updates and the footer. They are kept when the pull request is rebuilt, because nothing
- * else holds what was found out about the update, and they are where the `fix` skill
- * starts from for an update that was held back until the code is changed.
- */
-export const notesOf = (body: string): string => {
-  // Without the summary of the updates, which is written anew: it stands before the table, and after it in a description from before that.
-  // And without what was found out about the update where that is written in parts, which the marker holds.
-  const whole = body.replaceAll('\r\n', '\n');
-  const text = [summaryBlockOf(whole), blockOf(whole, INVESTIGATION_START, INVESTIGATION_END)].reduce((rest, block) => (block === '' ? rest : rest.replace(block, () => '')), whole);
-  const end = text.lastIndexOf(`\n\n${FOOTER_START}`);
-  const lines = end === -1 ? [] : text.slice(0, end).split('\n');
-  const table = lines.findIndex((line) => line.startsWith('|'));
-  if (table === -1) {
-    return '';
-  }
-  const after = lines.findIndex((line, index) => table < index && !line.startsWith('|'));
-  return after === -1 ? '' : lines.slice(after).join('\n').trim();
-};
-
 /** Puts the marker into a description: in place of the one it has, or at its end. */
 export const withMarker = (body: string, marker: Marker): string => {
   const encoded = encodeMarker(marker);
-  return MARKER.test(body) ? body.replace(MARKER, encoded) : `${body.trimEnd()}\n\n${encoded}\n`;
+  return MARKER.test(body) ? body.replace(MARKER, () => encoded) : `${body.trimEnd()}\n\n${encoded}\n`;
+};
+
+/** The part of a description between two of this plugin's markers, with the markers, or nothing. */
+export const blockOf = (body: string, [first, last]: readonly [string, string]): string => {
+  const start = body.indexOf(first);
+  const end = start === -1 ? -1 : body.indexOf(last, start + first.length);
+  return start === -1 || end === -1 ? '' : body.slice(start, end + last.length);
 };
 
 /** Identifies an update: the same dependency in the same file, going to the same version. */
 export const updateKey = (update: Update): string => {
-  return [
-    update.manager,
-    update.packageFile,
-    update.depName,
-    update.newValue ?? '',
-    update.newVersion ?? '',
-    update.newDigest ?? '',
-  ].join('|');
+  return [update.manager, update.packageFile, update.depName, update.newValue ?? '', update.newVersion ?? '', update.newDigest ?? ''].join('|');
 };
 
-/** Identifies a dependency wherever it is used, which is the unit that is isolated. */
+/** Identifies a dependency wherever it is used, which is the unit that is taken out of a group. */
 export const dependencyKey = (update: Update): string => {
   return `${update.datasource}|${update.depName}`;
 };
@@ -504,15 +366,13 @@ export const describeChange = (update: Update, mark: (version: string) => string
     : `${mark(short(update.currentDigest))} → ${mark(short(update.newDigest))}`;
 };
 
-/**
- * The name of the file the page of an action is written to, by report.ts. A workflow uploads
- * the file as an artifact, which takes that name, and publish.ts finds the page of an action
- * by it among the artifacts of the run.
- */
-export const reportName = (id: string): string => `dependency-updates-${id}.html`;
-
-export const isNotesSource = (value: unknown): value is NotesSource => {
-  return value === 'releases' || (CHANGELOG_FILES as readonly unknown[]).includes(value);
+/** The version an update leads to, the way it is written in a title: `v1.2.3`, or a short digest. */
+export const displayTarget = (update: Update): string => {
+  const version = update.newVersion ?? update.newValue;
+  if (version !== null && update.updateType !== 'digest' && update.updateType !== 'pinDigest') {
+    return /^\d/.test(version) ? `v${version}` : version;
+  }
+  return (update.newDigest ?? version ?? '').replace(/^sha\d+:/, '').slice(0, 7);
 };
 
 /** `owner/name` of a repository on github.com, or null for a source that is elsewhere. */
@@ -531,13 +391,8 @@ export const escapeHtml = (text: string): string => {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll('\'', '&#39;');
 };
 
-/** The version an update leads to, the way it is written in a title: `v1.2.3`, or a short digest. */
-export const displayTarget = (update: Update): string => {
-  const version = update.newVersion ?? update.newValue;
-  if (version !== null && update.updateType !== 'digest' && update.updateType !== 'pinDigest') {
-    return /^\d/.test(version) ? `v${version}` : version;
-  }
-  return (update.newDigest ?? version ?? '').replace(/^sha\d+:/, '').slice(0, 7);
+export const errorMessage = (error: unknown): string => {
+  return error instanceof Error ? error.message : String(error);
 };
 
 export type RunResult = {
@@ -596,7 +451,10 @@ export const ghJson = <T>(args: string[]): T => {
   return JSON.parse(gh(args)) as T;
 };
 
-/** `owner/name` of the repository of the current directory, and its default branch. */
+/** The identity of the commits that never leave a worktree: publish.ts makes the ones that are pushed. */
+export const LOCAL_IDENTITY = ['-c', 'user.name=dependency-updater', '-c', 'user.email=dependency-updater@localhost'];
+
+/** `owner/name` of the repository of the current directory, its default branch and its address. */
 export const currentRepository = (): { name: string; defaultBranch: string; url: string } => {
   const repository = ghJson<{ nameWithOwner: string; url: string; defaultBranchRef: { name: string } | null }>(
     ['repo', 'view', '--json', 'nameWithOwner,url,defaultBranchRef'],
@@ -604,93 +462,11 @@ export const currentRepository = (): { name: string; defaultBranch: string; url:
   return { name: repository.nameWithOwner, defaultBranch: repository.defaultBranchRef?.name ?? 'main', url: repository.url };
 };
 
-/** Who opened a pull request, as `gh` reports it, or null when the account is gone. */
-export type Author = { login: string } | null;
-
-/**
- * The name of an account the way GitHub names whoever a token acts as, which is `<slug>[bot]`
- * for an App. `gh` reports an App that opened a pull request as `app/<slug>`. In lower case:
- * GitHub does not tell the cases of a name apart.
- */
-export const accountName = (login: string): string => {
-  const name = login.trim().toLowerCase();
-  return name.startsWith('app/') ? `${name.slice('app/'.length)}[bot]` : name;
-};
-
-/** What the name of an account looks like. Anything else, such as a slug that was left empty, names nobody. */
-const ACCOUNT = /^[a-z0-9][a-z0-9_-]*(?:\[bot\])?$/;
-
-const assertAccount = (name: string, source: string): string => {
-  if (!ACCOUNT.test(name)) {
-    throw new Error(`"${name}", which ${source}, is not the name of an account. An App is named as its slug followed by [bot].`);
-  }
-  return name;
-};
-
-/** Who opened a pull request, for a message. */
-const authorName = (author: Author): string => {
-  return author === null || author.login === '' ? 'an account that is gone' : accountName(author.login);
-};
-
-/** Whether an account opened a pull request. The account is named as `accountName` writes it. */
-export const isOpenedBy = (pullRequest: { author: Author }, account: string): boolean => {
-  const login = pullRequest.author?.login ?? '';
-  return ACCOUNT.test(account) && login !== '' && accountName(login) === account;
-};
-
-/**
- * The comments on a pull request that an account wrote. What was tried on a pull request is
- * read from markers in comments, and anyone who may comment can write one of those too.
- * Read through the API for issues, which names an App the way its token is named.
- */
-export const commentsBy = (number: number, account: string): string[] => {
-  const lines = gh(['api', '--paginate', `repos/{owner}/{repo}/issues/${number}/comments`, '--jq', '.[] | [.user.login, .body] | @json']);
-  return lines.split('\n').filter((line) => line !== '').flatMap((line) => {
-    const [login, body] = JSON.parse(line) as [string | null, string | null];
-    return login !== null && body !== null && accountName(login) === account ? [body] : [];
-  });
-};
-
-/** The account the token of this run acts as, which is the one that opens what it publishes. */
-export const tokenAccount = (): string => {
-  const login = gh(['api', 'graphql', '-f', 'query=query { viewer { login } }', '--jq', '.data.viewer.login']);
-  if (login === '') {
-    throw new Error('GitHub did not say which account the token acts as.');
-  }
-  return assertAccount(accountName(login), 'GitHub names as the account of the token');
-};
-
-/** The variable that names the account that publishes, for a run that reads with another token. */
-const AUTHOR_VARIABLE = 'DEPENDENCY_UPDATER_AUTHOR';
-
-/**
- * The account whose pull requests a script that only reads takes for this plugin's own. A
- * marker in a description is text that others can write, so a pull request is only one of
- * this plugin when the account that publishes opened it. That is the account of the token,
- * unless the session is published by a job with another one, which the variable then names.
- * publish.ts does not read the variable: it goes by its own token alone.
- */
-export const publishingAccount = (): string => {
-  const named = (process.env[AUTHOR_VARIABLE] ?? '').trim();
-  return named === '' ? tokenAccount() : assertAccount(accountName(named), `${AUTHOR_VARIABLE} holds`);
-};
-
-/**
- * What is said of a pull request that carries a marker and was opened by another account,
- * to follow what names the pull request. It is also what a run reports of every pull
- * request of this plugin when it was not told which account publishes.
- */
-export const strangerNote = (author: Author, account: string): string => {
-  return `carries the marker of this plugin, but was opened by ${authorName(author)} and not by ${account}, so it is not taken for one of this plugin. `
-    + `When ${account} is not the account that publishes, name the one that does in ${AUTHOR_VARIABLE}.`;
-};
-
 /**
  * The pull requests of this repository that a number, a URL or a branch names. A branch is
- * looked up among the open ones into the base branch, of which there is one at most:
- * anyone who may open a pull request can open another from the same branch into another
- * one, and write into it what they like. A number or a URL names one whatever it goes into,
- * and the caller decides whether that is the branch it expects.
+ * looked up among the open ones into the base branch, of which there is one at most. A
+ * number or a URL names one whatever it goes into, and the caller decides whether that is
+ * the branch it expects.
  */
 export const namedPullRequests = (value: string, base: string): { number: number; url: string; baseRefName: string }[] => {
   type Found = { number: number; url: string; baseRefName: string; isCrossRepository: boolean };
@@ -705,138 +481,173 @@ export const namedPullRequests = (value: string, base: string): { number: number
   return candidates.filter((candidate) => !candidate.isCrossRepository);
 };
 
-const sessionFile = (directory: string): string => {
-  return path.join(directory, SESSION_FILE_NAME);
-};
-
-export const readSession = (directory: string): Session => {
-  const value: unknown = JSON.parse(readFileSync(sessionFile(directory), 'utf8'));
-  if (!isRecord(value) || value['tool'] !== 'dependency-updater' || value['version'] !== 1 || !Array.isArray(value['actions'])) {
-    throw new Error(`${sessionFile(directory)} is not a session of dependency-updater.`);
-  }
-  // The files of an action, and the page of its pull request, are named by its id.
-  const ids = new Set<string>();
-  for (const action of value['actions']) {
-    if (!isRecord(action) || typeof action['id'] !== 'string' || !ACTION_ID.test(action['id']) || ids.has(action['id'])) {
-      throw new Error(`${sessionFile(directory)} holds an action without a valid id of its own.`);
-    }
-    ids.add(action['id']);
-  }
-  return value as Session;
-};
-
-export const writeSession = (directory: string, session: Session): void => {
-  // Written beside the file and moved over it, so that a command that reads the session meanwhile reads all of it.
-  const temporary = `${sessionFile(directory)}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(session, null, 2)}\n`);
-  renameSync(temporary, sessionFile(directory));
+/** The comments on a pull request, as their texts. What was tried on it is read from the markers in them. */
+export const commentsOf = (number: number): string[] => {
+  const lines = gh(['api', '--paginate', `repos/{owner}/{repo}/issues/${number}/comments`, '--jq', '.[] | .body | @json']);
+  return lines.split('\n').filter((line) => line !== '').flatMap((line) => {
+    const body: unknown = JSON.parse(line);
+    return typeof body === 'string' ? [body] : [];
+  });
 };
 
 export const sleep = (milliseconds: number): void => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 };
 
-/** Whether a lock is older than the change it stands for takes: a command that was stopped left it behind. */
-const isLeftBehind = (lock: string): boolean => {
-  const modified = statSync(lock, { throwIfNoEntry: false })?.mtimeMs;
-  return modified !== undefined && LOCK_STALE < Date.now() - modified;
-};
-
-/**
- * Removes a lock that was left behind. Only one command at a time does so, and it looks at
- * the lock again first: of two that wait, the second would otherwise remove the lock the
- * first has taken in the meantime.
- */
-const removeLeftBehind = (lock: string): void => {
-  const guard = `${lock}.takeover`;
-  try {
-    mkdirSync(guard);
-  } catch (error) {
-    if (!isRecord(error) || error['code'] !== 'EEXIST') {
-      throw error;
-    }
-    // Another command is at it. A guard that was itself left behind is removed for the next try.
-    if (isLeftBehind(guard)) {
-      rmSync(guard, { recursive: true, force: true });
-    }
-    return;
-  }
-  try {
-    if (isLeftBehind(lock)) {
-      rmSync(lock, { recursive: true, force: true });
-    }
-  } finally {
-    rmSync(guard, { recursive: true, force: true });
-  }
-};
-
-/**
- * Changes the session file while no other command does. The actions of a session are
- * prepared by several agents at the same time, each of which ends with a command that
- * records its action: without this, one would write back what it read before the other wrote.
- */
-export const updateSession = <T>(directory: string, change: (session: Session) => T): T => {
-  const lock = path.join(directory, SESSION_LOCK_NAME);
-  const deadline = Date.now() + LOCK_WAIT;
-  for (;;) {
-    try {
-      mkdirSync(lock);
-      break;
-    } catch (error) {
-      if (!isRecord(error) || error['code'] !== 'EEXIST') {
-        throw error;
-      }
-    }
-    if (isLeftBehind(lock)) {
-      removeLeftBehind(lock);
-    } else if (deadline < Date.now()) {
-      throw new Error(`Another command has been changing ${sessionFile(directory)} for too long. Run this one again.`);
-    } else {
-      sleep(50);
-    }
-  }
-  try {
-    const session = readSession(directory);
-    const result = change(session);
-    writeSession(directory, session);
-    return result;
-  } finally {
-    rmSync(lock, { recursive: true, force: true });
-  }
-};
-
-/**
- * Prints what the script that starts a session found, and keeps it in the directory of the
- * session when there is one: a skill that is handed a session started before it ran reads
- * the same text from there.
- */
-export const printSummary = (directory: string | null, summary: Record<string, unknown>): void => {
-  const text = `${JSON.stringify(summary, null, 2)}\n`;
-  if (directory !== null) {
-    writeFileSync(path.join(directory, SUMMARY_FILE_NAME), text);
-  }
-  process.stdout.write(text);
-};
-
-/** Prints the summary of a session that was started before, as the script that started it did. */
-export const reprintSummary = (directory: string, kind: Session['kind']): void => {
-  const session = readSession(directory);
-  if (session.kind !== kind) {
-    throw new Error(`${sessionFile(directory)} is a session of kind "${session.kind}", which this script did not start.`);
-  }
-  process.stdout.write(readFileSync(path.join(directory, SUMMARY_FILE_NAME), 'utf8'));
-};
+/** Whether the script runs in a job of GitHub Actions, where nothing is left behind to tidy up. */
+export const inWorkflow = (): boolean => process.env['GITHUB_ACTIONS'] === 'true';
 
 /**
  * Hands a value to the steps that follow in a job of GitHub Actions, which is how a workflow
- * tells whether there is anything left to do, for Claude or for another workflow. Does
- * nothing anywhere else.
+ * tells whether there is anything left to do. Does nothing anywhere else.
  */
 export const setOutput = (name: string, value: string): void => {
   const file = process.env['GITHUB_OUTPUT'];
   if (file !== undefined && file !== '') {
-    appendFileSync(file, `${name}=${value}\n`);
+    appendFileSync(file, `${name}=${value.replaceAll(/[\r\n]+/g, ' ')}\n`);
   }
+};
+
+export const print = (value: unknown): void => {
+  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+};
+
+/**
+ * The root of the checkout a run belongs to. A script is also started from inside one of
+ * the worktrees of the run, which lie under that root and are checkouts themselves.
+ */
+export const checkoutRoot = (): string => {
+  const top = git(['rev-parse', '--show-toplevel']);
+  const parent = path.dirname(top);
+  const inside = path.basename(top).startsWith(WORKTREE_PREFIX) && parent.endsWith(`${path.sep}${WORKTREES_DIRECTORY}`);
+  return inside ? path.dirname(path.dirname(parent)) : top;
+};
+
+export const dataDirectory = (root: string): string => path.join(root, DATA_DIRECTORY);
+
+/**
+ * The name of a pull request directory as it may be written: what `slug` makes, and so never
+ * a path that leads elsewhere. The names come from arguments and from files.
+ */
+export const assertName = (name: unknown): string => {
+  if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9.-]*$/.test(name) || name.includes('..') || name === BASE_NAME) {
+    throw new Error(`"${String(name)}" is not the name of a pull request directory.`);
+  }
+  return name;
+};
+
+export const pullRequestDirectory = (root: string, name: string): string => path.join(dataDirectory(root), assertName(name));
+
+/** Where the worktree of a pull request directory is, or the one at the base commit. Outside the data directory, so that the data can be uploaded as it is. */
+export const worktreePath = (root: string, name: string): string => {
+  return path.join(root, WORKTREES_DIRECTORY, `${WORKTREE_PREFIX}${name === BASE_NAME ? BASE_NAME : assertName(name)}`);
+};
+
+/** The name of the file the page of a pull request is written to. A workflow uploads it as an artifact, which takes that name. */
+export const pageName = (name: string): string => `dependency-updates-${name}.html`;
+
+/** The files of a pull request directory. */
+export const filesOf = (root: string, name: string): { directory: string; data: string; notes: string; units: string; summaries: string; plan: string; details: string; patches: string; updatePatch: string; fixPatch: string; page: string; description: string; logs: string; instruction: string; worktree: string } => {
+  const directory = pullRequestDirectory(root, name);
+  return {
+    directory,
+    data: path.join(directory, 'pr.json'),
+    notes: path.join(directory, 'notes'),
+    units: path.join(directory, 'units'),
+    summaries: path.join(directory, 'summaries'),
+    plan: path.join(directory, 'plan.md'),
+    details: path.join(directory, 'details.json'),
+    patches: path.join(directory, 'patches'),
+    updatePatch: path.join(directory, 'patches', '0001-update.patch'),
+    fixPatch: path.join(directory, 'patches', '0002-fix.patch'),
+    page: path.join(directory, pageName(name)),
+    description: path.join(directory, 'description.md'),
+    logs: path.join(directory, 'logs'),
+    instruction: path.join(directory, 'instruction.md'),
+    worktree: worktreePath(root, name),
+  };
+};
+
+/** Writes a file beside its place and moves it there, so that a command that reads it meanwhile reads all of it. */
+export const writeJson = (file: string, value: unknown): void => {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`);
+  renameSync(temporary, file);
+};
+
+const runFile = (root: string): string => path.join(dataDirectory(root), 'run.json');
+
+export const hasRun = (root: string): boolean => existsSync(runFile(root));
+
+export const readRun = (root: string): Run => {
+  const file = runFile(root);
+  if (!existsSync(file)) {
+    throw new Error(`There is no run in ${dataDirectory(root)}. Start one with plan.ts (to update) or state.ts (to fix).`);
+  }
+  const value: unknown = JSON.parse(readFileSync(file, 'utf8'));
+  if (!isRecord(value) || value['tool'] !== 'dependency-updater' || value['version'] !== 2) {
+    throw new Error(`${file} is not a run of this version of dependency-updater.`);
+  }
+  return value as Run;
+};
+
+export const writeRun = (root: string, value: Run): void => {
+  writeJson(runFile(root), value);
+};
+
+export const readPullRequest = (root: string, name: string): PullRequestData => {
+  const { data } = filesOf(root, name);
+  if (!existsSync(data)) {
+    const names = listNames(root);
+    throw new Error(`There is no pull request directory "${name}". The ones of this run: ${names.join(', ') || 'none'}.`);
+  }
+  const value: unknown = JSON.parse(readFileSync(data, 'utf8'));
+  if (!isRecord(value) || value['name'] !== name || !Array.isArray(value['updates'])) {
+    throw new Error(`${data} is not the data of the pull request directory "${name}".`);
+  }
+  return value as PullRequestData;
+};
+
+export const writePullRequest = (root: string, data: PullRequestData): void => {
+  writeJson(filesOf(root, data.name).data, data);
+};
+
+/** The names of the pull request directories of a run, in the order of their names. */
+export const listNames = (root: string): string[] => {
+  const directory = dataDirectory(root);
+  if (!existsSync(directory)) {
+    return [];
+  }
+  return readdirSync(directory, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && existsSync(path.join(directory, entry.name, 'pr.json')))
+    .map((entry) => entry.name)
+    .toSorted();
+};
+
+export const listPullRequests = (root: string): PullRequestData[] => {
+  return listNames(root).map((name) => readPullRequest(root, name));
+};
+
+/** A new pull request directory, with what every one starts as. */
+export const newPullRequest = (given: Pick<PullRequestData, 'name' | 'action' | 'kind' | 'branch' | 'title' | 'labels' | 'updates'> & Partial<PullRequestData>): PullRequestData => {
+  return {
+    automerge: { configured: false, wanted: false },
+    withheld: [],
+    pullRequest: null,
+    head: null,
+    reason: null,
+    unresolved: false,
+    notes: [],
+    units: [],
+    status: 'pending',
+    note: null,
+    commits: { start: null, update: null, fix: null },
+    fixSubject: null,
+    comment: null,
+    runs: [],
+    ...given,
+  };
 };
 
 /** The submodules a tree declares, as its `.gitmodules` file names them. */
@@ -860,14 +671,12 @@ const declaredSubmodules = (tree: string): { name: string; path: string }[] => {
  * out, and returns the paths of the ones that could not be: git leaves the submodules of a
  * new worktree empty. Each is cloned from the checkout, on this machine, so that nothing
  * is asked of the remote it comes from, which may need a credential that is not kept.
- * A submodule the checkout does not have is not fetched here either.
  */
 const checkOutSubmodules = (checkout: string, worktree: string): string[] => {
   const missing: string[] = [];
   for (const submodule of declaredSubmodules(worktree)) {
     const source = path.join(checkout, submodule.path);
     // Only what the commit itself holds as a submodule: the file that declares them can name any path.
-    // The path itself, and not a directory with a submodule somewhere inside it.
     const entry = run('git', ['ls-files', '--stage', '-z', '--', `:(literal)${submodule.path}`], { cwd: worktree });
     const held = entry.stdout.startsWith('160000 ') && entry.stdout.endsWith(`\t${submodule.path}\0`) && entry.stdout.indexOf('\0') === entry.stdout.length - 1;
     if (!held || !existsSync(path.join(source, '.git'))) {
@@ -926,9 +735,8 @@ const isInside = (parent: string, child: string): boolean => {
  * Copies a file the checkout has to the same place in a worktree, and returns why when it
  * does not. Only a file that git ignores in the worktree is copied: any other would count
  * as a change of the worktree and end up in the patch of a pull request, and one the commit
- * holds is there already. The session names the file, and whoever prepares the session can
- * write to it, so nothing is read from outside the checkout or written outside the worktree.
- * The file is a path from the root of the repository, as `pathWithin` writes it.
+ * holds is there already. Nothing is read from outside the checkout or written outside the
+ * worktree.
  */
 const copyIgnoredFile = (checkout: string, worktree: string, file: string): string | null => {
   try {
@@ -944,8 +752,7 @@ const copyIgnoredFile = (checkout: string, worktree: string, file: string): stri
     if (!isInside(realpathSync(checkout), realpathSync(path.dirname(source)))) {
       return 'It lies outside the checkout, behind a symbolic link.';
     }
-    // Asked with `./` in front: git takes the name as it is and not as a pattern, but would read a `:` it starts with as the start of an option.
-    // git refuses a path behind a symbolic link or inside a submodule.
+    // Asked with `./` in front: git takes the name as it is and not as a pattern.
     const ignored = run('git', ['check-ignore', '--quiet', '--', `./${file}`], { cwd: worktree });
     if (ignored.status === 1) {
       return 'git does not ignore it at the commit of the worktree, where it would count as a change.';
@@ -972,37 +779,32 @@ const copyIgnoredFile = (checkout: string, worktree: string, file: string): stri
 
 /** What a new worktree was given besides the commit, and what it could not be given. Each is left out when it is empty. */
 export type WorktreeExtras = {
-  /** The files of the session that were copied from the checkout. */
   copiedFiles?: string[];
-  /** The files of the session that were not, each with the reason. */
   notCopied?: { file: string; reason: string }[];
-  /** The submodules that are left empty although the checkout has them. */
   missingSubmodules?: string[];
 };
 
 /**
- * Creates a worktree at a commit for the code of the project to be run in: with the
- * submodules the checkout has, and with a copy of the files the session names, which git
- * ignores and a commit therefore does not hold.
+ * Creates a detached worktree at a commit for the code of the project to be run in: with
+ * the submodules the checkout has, and with a copy of the named files, which git ignores
+ * and a commit therefore does not hold.
  */
-export const addWorktree = (worktree: string, start: string, files: string[] = []): WorktreeExtras => {
-  git(['worktree', 'add', '--detach', worktree, start]);
-  const checkout = git(['rev-parse', '--show-toplevel']);
-  const missingSubmodules = checkOutSubmodules(checkout, worktree);
+export const addWorktree = (root: string, worktree: string, start: string, files: string[] = []): WorktreeExtras => {
+  mkdirSync(path.dirname(worktree), { recursive: true });
+  git(['worktree', 'add', '--detach', worktree, start], root);
+  const missingSubmodules = checkOutSubmodules(root, worktree);
   const copiedFiles: string[] = [];
   const notCopied: { file: string; reason: string }[] = [];
-  // The session is a file that can be written by hand: what is not a list of paths names nothing to copy.
-  const named: unknown[] = Array.isArray(files) ? files : [];
   const seen = new Set<string>();
-  for (const entry of named) {
-    const file = typeof entry === 'string' ? pathWithin(entry) : null;
+  for (const entry of files) {
+    const file = pathWithin(entry);
     // One file is named once, however it is spelled.
-    const name = file ?? String(entry);
+    const name = file ?? entry;
     if (seen.has(name)) {
       continue;
     }
     seen.add(name);
-    const reason = file === null ? 'It is not a path inside the repository.' : copyIgnoredFile(checkout, worktree, file);
+    const reason = file === null ? 'It is not a path inside the repository.' : copyIgnoredFile(root, worktree, file);
     if (reason === null) {
       copiedFiles.push(name);
     } else {
@@ -1016,57 +818,47 @@ export const addWorktree = (worktree: string, start: string, files: string[] = [
   };
 };
 
-/** Removes the worktree of an action, if there is one. */
-export const removeWorktree = (worktree: string): void => {
+/** Removes a worktree, if there is one. */
+export const removeWorktree = (root: string, worktree: string): void => {
   // A worktree that git no longer knows is removed as a directory instead.
-  if (existsSync(worktree) && run('git', ['worktree', 'remove', '--force', worktree]).status !== 0) {
+  if (existsSync(worktree) && run('git', ['worktree', 'remove', '--force', worktree], { cwd: root }).status !== 0) {
     rmSync(worktree, { recursive: true, force: true });
-    run('git', ['worktree', 'prune']);
+    run('git', ['worktree', 'prune'], { cwd: root });
   }
 };
 
-export const findAction = (session: Session, id: string): Action => {
-  const action = session.actions.find((candidate) => candidate.id === id);
-  if (action === undefined) {
-    throw new Error(`The session has no action ${id}. Its actions: ${session.actions.map((candidate) => candidate.id).join(', ') || 'none'}.`);
+/** Removes every worktree of a run: the ones of its pull request directories, and the one at the base commit. */
+export const removeWorktrees = (root: string): void => {
+  const directory = path.join(root, WORKTREES_DIRECTORY);
+  if (!existsSync(directory)) {
+    return;
   }
-  return action;
-};
-
-/** The id of the action that comes after the ones there are. */
-export const nextActionId = (actions: Action[]): string => {
-  return `a${actions.length + 1}`;
-};
-
-/** The files of an action in the directory of a session. */
-export const actionFiles = (directory: string, id: string): { patch: string; fixPatch: string; carried: string; notes: string; investigation: string; review: string; summaries: string; changes: string; begun: string; worktree: string } => {
-  return {
-    patch: path.join(directory, `${id}.patch`),
-    fixPatch: path.join(directory, `${id}.fix.patch`),
-    // What an isolated pull request holds besides its update, to put back when it is rebuilt.
-    carried: path.join(directory, `${id}.carried.patch`),
-    notes: path.join(directory, `${id}.notes.md`),
-    // What was found out about the update of an isolated pull request, in the parts investigation.ts names: work.ts reads it when the action ends.
-    investigation: path.join(directory, `${id}.investigation.json`),
-    // The directory of what the review of a group is given: a file for each unit of it, with the updates to look at.
-    review: path.join(directory, `${id}.review`),
-    // The directory of what the review of a group found each update to change: a file for each unit, which review.ts reads.
-    summaries: path.join(directory, `${id}.summaries`),
-    // The directory of what changed in the dependencies the review looks at, as their maintainers describe it.
-    changes: path.join(directory, `${id}.changes`),
-    // What the worktree of the action was given when it was begun, for work.ts to say again when it is asked again.
-    begun: path.join(directory, `${id}.begun.json`),
-    worktree: path.join(directory, 'worktrees', id),
-  };
-};
-
-/** The names of the dependencies of a group that its review has to look at, or none when it is done. */
-export const namesToReview = (action: Action): string[] => {
-  if (action.type !== 'open' || action.review === undefined || action.review.done) {
-    return [];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name.startsWith(WORKTREE_PREFIX)) {
+      removeWorktree(root, path.join(directory, entry.name));
+    }
   }
-  const pending = new Set(action.review.pending);
-  return [...new Set(action.updates.filter((update) => pending.has(updateKey(update))).map((update) => update.depName))];
+  run('git', ['worktree', 'prune'], { cwd: root });
+};
+
+/** The paths that differ from HEAD in a worktree, tracked or not. */
+export const changedFiles = (worktree: string): string[] => {
+  // Separated by NUL, which leaves the paths as they are: otherwise git quotes the unusual ones.
+  // A submodule counts when it is at another commit, and not for what running the project left inside it.
+  const entries = gitRaw(['status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=dirty'], worktree).split('\0');
+  const files: string[] = [];
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index] ?? '';
+    if (entry === '') {
+      continue;
+    }
+    files.push(entry.slice(3));
+    // A rename or a copy is followed by the path it came from, which is not a changed file of its own.
+    if (/^[RC]|^.[RC]/.test(entry)) {
+      index += 1;
+    }
+  }
+  return files;
 };
 
 /** The words before the subject of a title that follows Conventional Commits, such as `deps: `. */
@@ -1079,7 +871,7 @@ export const withSemanticPrefix = (subject: string, title: string): string => {
   return semanticPrefix(subject) === '' ? `${semanticPrefix(title)}${subject}` : subject;
 };
 
-/** The part of the name of a branch that the branches of the repository share, such as `deps/`, or nothing. */
+/** The part of the name of a branch that the branches of the repository share, such as `renovate/`, or nothing. */
 export const branchPrefix = (branch: string): string => {
   return branch.slice(0, branch.indexOf('/') + 1);
 };
@@ -1088,35 +880,58 @@ export const branchPrefix = (branch: string): string => {
  * The branch of the pull request a dependency is taken out of its group into, named for the
  * dependency and the version it goes to, and for its source where that has to tell two apart.
  */
-export const isolatedBranch = (groupBranch: string, update: Update, withSource = false): string => {
+export const individualBranch = (groupBranch: string, update: Update, withSource = false): string => {
   return `${branchPrefix(groupBranch)}${slug(update.depName)}-${withSource ? `${slug(update.datasource)}-` : ''}${slug(displayTarget(update))}`;
 };
 
-/**
- * The action that opens a pull request for updates taken out of a group. Its title follows
- * the title of the group and its labels are the group's. It never starts out merging on its own.
- */
-export const isolatedAction = (id: string, group: { title: string; labels: string[] }, branch: string, updates: Update[]): OpenAction => {
+/** The title of an individual pull request, which follows the title of the group its dependencies come from. */
+export const individualTitle = (groupTitle: string, updates: Update[]): string => {
   const names = [...new Set(updates.map((update) => update.depName))];
   const [first] = updates as [Update, ...Update[]];
-  const prefix = semanticPrefix(group.title);
+  const prefix = semanticPrefix(groupTitle);
   const subject = names.length === 1 ? `dependency ${first.depName} to ${displayTarget(first)}` : names.join(', ');
-  return {
-    id,
-    type: 'open',
-    kind: 'isolated',
-    status: 'pending',
-    note: null,
-    branch,
-    title: `${prefix}${prefix === '' ? 'Update' : 'update'} ${subject}`,
-    labels: group.labels,
-    automerge: false,
-    updates,
-    pullRequest: null,
-    fixMessage: null,
-  };
+  return `${prefix}${prefix === '' ? 'Update' : 'update'} ${subject}`;
 };
 
-export const errorMessage = (error: unknown): string => {
-  return error instanceof Error ? error.message : String(error);
+/** The names of the lock files a commit that only updates dependencies may change. */
+export const LOCK_FILES = new Set([
+  '.terraform.lock.hcl',
+  'bun.lock',
+  'bun.lockb',
+  'Cargo.lock',
+  'composer.lock',
+  'conan.lock',
+  'deno.lock',
+  'flake.lock',
+  'Gemfile.lock',
+  'go.sum',
+  'go.work.sum',
+  'gradle.lockfile',
+  'mix.lock',
+  'MODULE.bazel.lock',
+  'npm-shrinkwrap.json',
+  'package-lock.json',
+  'Package.resolved',
+  'packages.lock.json',
+  'pdm.lock',
+  'Pipfile.lock',
+  'pixi.lock',
+  'pnpm-lock.yaml',
+  'Podfile.lock',
+  'poetry.lock',
+  'pubspec.lock',
+  'uv.lock',
+  'yarn.lock',
+]);
+
+export const isLockFile = (file: string): boolean => LOCK_FILES.has(path.basename(file));
+
+/** Runs the body of a script, prints what goes wrong for whoever started it, and returns the status to exit with. */
+export const main = async (body: () => number | Promise<number>): Promise<number> => {
+  try {
+    return await body();
+  } catch (error) {
+    process.stderr.write(`${errorMessage(error)}\n`);
+    return 1;
+  }
 };

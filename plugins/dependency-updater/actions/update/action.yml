@@ -1,0 +1,41 @@
+name: Prepare a dependency update
+description: Gets a job ready for the update skill of the dependency-updater plugin, and gives the step that runs Claude its prompt and its arguments.
+
+inputs:
+  allowed-tools:
+    description: >-
+      The tools Claude may use besides the ones the plugin needs, as --allowedTools of Claude Code takes them,
+      separated by commas: the package manager of the repository and whatever its scripts are started with,
+      such as "Bash(pnpm:*)".
+    required: false
+    default: ''
+  base:
+    description: The base branch, when it is not the default branch of the repository.
+    required: false
+    default: ''
+
+outputs:
+  prompt:
+    description: The prompt for the step that runs Claude.
+    value: ${{ steps.prepare.outputs.prompt }}
+  claude-args:
+    description: The arguments of Claude Code for the step that runs Claude, one on a line.
+    value: ${{ steps.prepare.outputs.claude-args }}
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare
+      id: prepare
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ALLOWED_TOOLS: ${{ inputs.allowed-tools }}
+        BASE: ${{ inputs.base }}
+        SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: |
+        if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null; then
+          echo "::error title=dependency-updater::The scripts of dependency-updater need Node.js 24 or later, and this job has $(node --version 2>/dev/null || echo none). Set it up before this step."
+          exit 1
+        fi
+        node "${SCRIPTS}/workflow.ts" update --base "${BASE}" --allowed-tools "${ALLOWED_TOOLS}"

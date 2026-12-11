@@ -1,0 +1,128 @@
+name: Publish dependency updates
+description: Publishes what a run of the dependency-updater plugin prepared, as the GitHub App that opens the pull requests. Runs neither Claude nor any code of the repository.
+
+inputs:
+  app-id:
+    description: The ID of the GitHub App that pushes the branches and opens the pull requests, or its client ID.
+    required: true
+  private-key:
+    description: A private key of that App.
+    required: true
+  base:
+    description: The base branch, when it is not the default branch of the repository.
+    required: false
+    default: ''
+  branch-prefix:
+    description: What the branches of the plugin start with, when it cannot be read from the Renovate configuration of the repository.
+    required: false
+    default: ''
+  automerge:
+    description: Set to "false" to keep every pull request of the run from merging on its own.
+    required: false
+    default: 'true'
+  pull-request:
+    description: >-
+      The number or the branch of the pull request a run of the fix skill is about. Leave it out in a workflow
+      that a comment or a completed workflow starts: the event names it.
+    required: false
+    default: ''
+  artifact:
+    description: The name of the artifact the job that prepared the run uploaded its data as.
+    required: false
+    default: dependency-updater
+
+runs:
+  using: composite
+  steps:
+    # Which pull request the run is about is what the event says, not what the data says.
+    - name: Read the event
+      id: about
+      shell: bash
+      env:
+        PULL_REQUEST: ${{ inputs.pull-request }}
+        SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: |
+        if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null; then
+          echo "::error title=dependency-updater::The scripts of dependency-updater need Node.js 24 or later, and this job has $(node --version 2>/dev/null || echo none). Set it up before this step."
+          exit 1
+        fi
+        node "${SCRIPTS}/workflow.ts" about --pull-request "${PULL_REQUEST}"
+
+    # With the token of the job, which only reads. The pages a run uploaded are among the artifacts too.
+    - name: Download the data
+      id: data
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        ARTIFACT: ${{ inputs.artifact }}
+        ABOUT: ${{ steps.about.outputs.pull-request }}
+      run: |
+        work="${RUNNER_TEMP}/dependency-updater"
+        rm -rf "${work}"
+        mkdir -p "${work}/data"
+        gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --paginate --slurp > "${work}/artifacts.json"
+        if ARTIFACT="${ARTIFACT}" node -e 'const pages = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.exit(pages.some((page) => (page.artifacts ?? []).some((artifact) => artifact.name === process.env.ARTIFACT)) ? 0 : 1)' "${work}/artifacts.json"; then
+          gh run download "${GITHUB_RUN_ID}" --name "${ARTIFACT}" --dir "${work}/data"
+        fi
+        if [ -f "${work}/data/run.json" ]; then
+          echo "found=true" >> "${GITHUB_OUTPUT}"
+        elif [ -n "${ABOUT}" ]; then
+          echo "::notice title=dependency-updater::The run prepared nothing to publish."
+        else
+          echo "::error title=dependency-updater::The run has no artifact \"${ARTIFACT}\" with the data of an update. Upload .claude/deps in the job that prepares it, with include-hidden-files."
+          exit 1
+        fi
+
+    - name: Create a token of the GitHub App
+      id: token
+      if: steps.data.outputs.found == 'true'
+      shell: bash
+      env:
+        APP_ID: ${{ inputs.app-id }}
+        APP_PRIVATE_KEY: ${{ inputs.private-key }}
+        SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: node "${SCRIPTS}/app-token.ts"
+
+    # In a clone of its own, so that nothing a step of the job left in the workspace has a part in it,
+    # and git asks the GitHub CLI for the token of the App, which is written to no file.
+    - name: Publish
+      if: steps.data.outputs.found == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+        GIT_USER_NAME: ${{ steps.token.outputs.name }}
+        GIT_USER_EMAIL: ${{ steps.token.outputs.email }}
+        ABOUT: ${{ steps.about.outputs.pull-request }}
+        BASE: ${{ inputs.base }}
+        BRANCH_PREFIX: ${{ inputs.branch-prefix }}
+        AUTOMERGE: ${{ inputs.automerge }}
+        SCRIPTS: ${{ github.action_path }}/../../scripts
+        GIT_TERMINAL_PROMPT: '0'
+        GIT_CONFIG_COUNT: '2'
+        GIT_CONFIG_KEY_0: credential.helper
+        GIT_CONFIG_VALUE_0: ''
+        GIT_CONFIG_KEY_1: credential.helper
+        GIT_CONFIG_VALUE_1: '!gh auth git-credential'
+      run: |
+        work="${RUNNER_TEMP}/dependency-updater"
+        git clone --quiet "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" "${work}/repository"
+        cd "${work}/repository"
+        mkdir -p .claude
+        mv "${work}/data" .claude/deps
+        git config user.name "${GIT_USER_NAME}"
+        git config user.email "${GIT_USER_EMAIL}"
+        arguments=(--artifacts "${work}/artifacts.json")
+        if [ -n "${ABOUT}" ]; then arguments+=(--pull-request "${ABOUT}"); fi
+        if [ -n "${BASE}" ]; then arguments+=(--base "${BASE}"); fi
+        if [ -n "${BRANCH_PREFIX}" ]; then arguments+=(--branch-prefix "${BRANCH_PREFIX}"); fi
+        if [ "${AUTOMERGE}" = "false" ]; then arguments+=(--no-automerge); fi
+        node "${SCRIPTS}/publish.ts" "${arguments[@]}"
+
+    # The token would last an hour. Nothing needs it after this step.
+    - name: Revoke the token
+      if: always() && steps.token.outputs.token != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+      run: gh api --method DELETE installation/token || echo "::warning title=dependency-updater::The token of the GitHub App could not be revoked. It expires within an hour."

@@ -136,6 +136,7 @@ The steps that belong to the plugin are actions in its directory, so a workflow 
 
 - They are used from this repository, as `praha-inc/claude-marketplace/plugins/dependency-updater/actions/<name>@<ref>`. There are no releases of their own to follow: `@main` is the plugin as it is now, and a commit you have read in its place keeps it there. Use the same `ref` for every action of a workflow, so that Claude and the publish job run the same scripts.
 - **They use no action of anyone else.** Each is a few steps that run the scripts of this plugin with `node`, `git` and `gh`. The steps that need an action of someone else stay in your workflow, where you choose their versions: the checkout, the setup of your project, the step that runs Claude, and the upload of the data.
+- Renovate sees them as dependencies of your workflows, as it does every action. Where your configuration pins actions to commits, `@main` is pinned as well, and moved on when `main` moves, in the group your configuration puts such updates into.
 - They need Node.js 24 or later in the job, which a runner of GitHub holds. The token of the GitHub App is created by a script of this plugin from the key you pass, for this repository alone, and is revoked when the publish job is through with it.
 
 ### Updating

@@ -123,6 +123,21 @@ These links open the form to create the App with those permissions filled in and
 
 One App of an organization serves all of its repositories: install it on each, and store its ID and key as a variable and a secret of the organization, so that nobody has to handle the key for a single repository.
 
+### The actions
+
+The steps that belong to the plugin are actions in its directory, so a workflow holds little more than the jobs, their permissions and the setup of your project:
+
+| Action | What it does |
+|--------|--------------|
+| `actions/update` | Gets the job ready for the `update` skill, and gives the step that runs Claude its prompt and its arguments. |
+| `actions/pages` | Lists the pull requests of the run that have a page, for the job that uploads the pages. |
+| `actions/fix` | Reads from the event which pull request the run is about, decides whether there is anything to do, and gives the step that runs Claude its prompt and its arguments. |
+| `actions/publish` | Downloads the data, creates a token of your GitHub App, and publishes with it. |
+
+- They are used from this repository, as `praha-inc/claude-marketplace/plugins/dependency-updater/actions/<name>@<ref>`. There are no releases of their own to follow: `@main` is the plugin as it is now, and a commit you have read in its place keeps it there. Use the same `ref` for every action of a workflow, so that Claude and the publish job run the same scripts.
+- **They use no action of anyone else.** Each is a few steps that run the scripts of this plugin with `node`, `git` and `gh`. The steps that need an action of someone else stay in your workflow, where you choose their versions: the checkout, the setup of your project, the step that runs Claude, and the upload of the data.
+- They need Node.js 24 or later in the job, which a runner of GitHub holds. The token of the GitHub App is created by a script of this plugin from the key you pass, for this repository alone, and is revoked when the publish job is through with it.
+
 ### Updating
 
 ```yaml
@@ -154,14 +169,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      # The plugin. Pin `ref` to a commit you have read.
-      - name: Checkout the plugin
-        uses: actions/checkout@v6
-        with:
-          repository: praha-inc/claude-marketplace
-          path: .claude-marketplace
-          sparse-checkout: plugins/dependency-updater
-
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
@@ -170,34 +177,27 @@ jobs:
       # Add the package manager of the project here, such as pnpm/action-setup, and
       # whatever its scripts need to run, such as a database.
 
-      # The review of a fix compares with origin/HEAD, which actions/checkout does not create.
-      - name: Point origin/HEAD at the base branch
-        env:
-          BASE_BRANCH: ${{ github.event.repository.default_branch }}
-        run: git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/${BASE_BRANCH}"
+      - name: Prepare the run
+        id: deps
+        uses: praha-inc/claude-marketplace/plugins/dependency-updater/actions/update@main
+        with:
+          # The package manager of the project, and whatever its scripts are started with.
+          allowed-tools: Bash(pnpm:*)
 
-      - name: Prepare
+      - name: Run Claude
         uses: anthropics/claude-code-action@v1
         env:
           GH_TOKEN: ${{ github.token }}
-          # The session ends with its turn, so nothing may be left running in the background.
-          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: 1
-          # Longer than the scripts of the repository take. Without them a command is stopped after two minutes.
-          BASH_DEFAULT_TIMEOUT_MS: 900000
-          BASH_MAX_TIMEOUT_MS: 900000
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
-          prompt: Update the dependencies of ${{ github.repository }} with the dependency-updater:update skill.
-          claude_args: |
-            --plugin-dir "${{ github.workspace }}/.claude-marketplace/plugins/dependency-updater"
-            --allowedTools "Skill,Agent,Read,Write,Edit,Glob,Grep,Bash(node:*),Bash(git:*),Bash(pnpm:*)"
-            --disallowedTools "Read(//proc/**),Workflow,ScheduleWakeup,CronCreate"
+          prompt: ${{ steps.deps.outputs.prompt }}
+          claude_args: ${{ steps.deps.outputs.claude-args }}
 
       # Which pull requests of the run have a page that says what their updates change.
       - name: List the pages
         id: pages
-        run: node .claude-marketplace/plugins/dependency-updater/scripts/pages.ts
+        uses: praha-inc/claude-marketplace/plugins/dependency-updater/actions/pages@main
 
       - name: Upload the data
         uses: actions/upload-artifact@v4
@@ -240,73 +240,30 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: read
-      # To list the artifacts of the run, which the pages are.
+      # To download the data, and to list the artifacts of the run, which the pages are.
       actions: read
     steps:
-      - name: Create a token of the GitHub App
-        id: app-token
-        uses: actions/create-github-app-token@v2
+      - name: Publish
+        uses: praha-inc/claude-marketplace/plugins/dependency-updater/actions/publish@main
         with:
           app-id: ${{ vars.DEPENDENCY_UPDATER_APP_ID }}
           private-key: ${{ secrets.DEPENDENCY_UPDATER_PRIVATE_KEY }}
-
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          token: ${{ steps.app-token.outputs.token }}
-          fetch-depth: 0
-
-      # The script that publishes. Pin `ref` to the same commit as above.
-      - name: Checkout the plugin
-        uses: actions/checkout@v6
-        with:
-          repository: praha-inc/claude-marketplace
-          path: .claude-marketplace
-          sparse-checkout: plugins/dependency-updater
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24
-
-      - name: Download the data
-        uses: actions/download-artifact@v4
-        with:
-          name: dependency-updater
-          path: .claude/deps
-
-      # The pages the jobs above uploaded, which publish.ts links each pull request to.
-      - name: List the artifacts of the run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --paginate --slurp > "${RUNNER_TEMP}/artifacts.json"
-
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-        run: |
-          id="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
-          git config user.name "${APP_SLUG}[bot]"
-          git config user.email "${id}+${APP_SLUG}[bot]@users.noreply.github.com"
-          node .claude-marketplace/plugins/dependency-updater/scripts/publish.ts --artifacts "${RUNNER_TEMP}/artifacts.json"
 ```
 
 - `claude_code_oauth_token` can be used in place of `anthropic_api_key`.
-- No model is named, so the action runs its default one. Add `--model` to `claude_args` to choose another.
-- `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` keeps Claude Code from moving a command or an agent to the background. In a job, the session is over when Claude ends its turn, and what still runs in the background then never reports.
-- `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` have to be longer than your scripts take. Without them, a command inside an agent is stopped after 120 seconds.
-- The plugin is loaded from the checkout, with `--plugin-dir`, so that Claude and the publish job run the same scripts. `sparse-checkout` leaves the other plugins of the marketplace out of the job.
-- The allowed tools are what the skill needs: `node` to run the scripts of the plugin, `git` for the worktrees, `Agent` for the agents that read and run, and the package manager as a whole, because the dependencies are installed and your scripts are run. Replace `Bash(pnpm:*)` with yours, and add what your scripts are started with when it is something else.
-- `--disallowedTools` names `Read(//proc/**)`, which keeps Claude from reading the environment of a process, where the token of the step is, and the tools that put work off until later (`Workflow`, `ScheduleWakeup`, `CronCreate`). Nothing is later in a job: what is not finished when Claude ends its turn is not published, and the publish job says so with a warning.
+- No model is named, so the action that runs Claude uses its default one. To choose another, write `claude_args` over several lines and add `--model` after the output of `actions/update`.
+- `allowed-tools` adds to what Claude may run. The plugin allows what its skills need: `node` to run its scripts, `git` for the worktrees, and the tools that read and write files and start the agents. Your package manager is yours to name, as a whole, because the dependencies are installed and your scripts are run. Add what your scripts are started with when it is something else, separated by commas.
+- `actions/update` sets what Claude Code needs in a job, in the environment of the steps that follow. `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` keeps it from moving a command or an agent to the background: the session is over when Claude ends its turn, and what still runs then never reports. `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` are set to 15 minutes, because a command inside an agent is otherwise stopped after 120 seconds. When your scripts take longer, set both in the `env` of the job, and the action leaves them as they are.
+- The arguments it hands to Claude keep it from reading the environment of a process, where the token of the step is, and from the tools that put work off until later. Nothing is later in a job: what is not finished when Claude ends its turn is not published, and the publish job says so with a warning.
+- The plugin is loaded from where the runner put the action, so nothing of it is checked out into your workspace.
 - Renovate looks up releases on github.com with the token of the job (`GH_TOKEN`), which it needs for GitHub Actions and for presets it loads from a repository, and the release notes are read with the same token. For a private registry, pass Renovate its credentials through the environment, for example `RENOVATE_HOST_RULES`.
-- Both checkouts fetch the whole history, because the commits are built on the commit the run began on.
+- The checkout fetches the whole history, because the commits are built on the commit the run began on. `actions/update` refuses a checkout that holds less.
 - If your scripts read a file that git ignores, such as an `.env` that a step of the job writes, name it in the environment variable `DEPENDENCY_UPDATER_COPY` of the step that runs Claude, as a path from the root of the repository, one on a line. The scripts run in git worktrees, which only hold what is committed, and each worktree gets a copy of the file. The code of the updated dependencies runs next to the copy and can read it, so do not name a file that holds a secret.
 - If your scripts read a submodule, check it out in the prepare job. A worktree gets the submodules the checkout has, cloned from the checkout.
-- The `page` jobs upload the pages of [What an update changes](#what-an-update-changes): one for each pull request. `archive: false` is what lets a link open a page in the browser instead of downloading an archive. It needs `actions/upload-artifact` v7 or later, takes one file, and names the artifact after it, which is why each page has a job of its own. The job checks nothing out and has no permissions. The publish job then lists the artifacts of the run, and `--artifacts` has each pull request link to the artifact that carries the name of its page. Leave the `page` job, the step that lists the artifacts and the option out, and set `needs` of the publish job back to `prepare`, and the pull requests carry their one line for each update and no link.
+- The `page` jobs upload the pages of [What an update changes](#what-an-update-changes): one for each pull request. `archive: false` is what lets a link open a page in the browser instead of downloading an archive. It needs `actions/upload-artifact` v7 or later, takes one file, and names the artifact after it, which is why each page has a job of its own. The job checks nothing out and has no permissions. `actions/publish` then lists the artifacts of the run, and each pull request links to the artifact that carries the name of its page. Leave the `page` job and the step that lists the pages out, and set `needs` of the publish job back to `prepare`, and the pull requests carry their one line for each update and no link.
 - The publish job runs when a page could not be uploaded, too: a pull request is not kept back for its page.
-- For another base branch than the default one, add `--base <branch>` to the prompt and to `publish.ts`, and point `origin/HEAD` at that branch.
+- The publish job checks nothing out. `actions/publish` clones the repository itself, with the token of the App, so that nothing a step left in the workspace has a part in what is pushed.
+- For another base branch than the default one, give `base` to `actions/update` and to `actions/publish`.
 
 ### Fixing
 
@@ -327,25 +284,14 @@ concurrency:
   group: dependency-updater-fix-${{ github.event.issue.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
-env:
-  # The pull request the run is about: the one that was commented on, or the branch whose checks completed.
-  PULL_REQUEST: ${{ github.event.issue.number || github.event.workflow_run.head_branch }}
-
 jobs:
   prepare:
     name: Prepare
-    # The checks of a pull request from this repository, on a branch of this plugin
-    # (`renovate/` is the `branchPrefix` of the Renovate configuration), whatever their
-    # conclusion. Or a comment on a pull request that starts with `/deps`, by a person.
+    # The checks of a branch of this plugin (`renovate/` is the `branchPrefix` of the Renovate
+    # configuration), whatever their conclusion. Or a comment on a pull request that starts with `/deps`.
     if: >-
-      (github.event_name == 'workflow_run' &&
-        github.event.workflow_run.event == 'pull_request' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        startsWith(github.event.workflow_run.head_branch, 'renovate/')) ||
-      (github.event_name == 'issue_comment' &&
-        github.event.issue.pull_request &&
-        startsWith(github.event.comment.body, '/deps') &&
-        github.event.comment.user.type != 'Bot')
+      (github.event_name == 'workflow_run' && startsWith(github.event.workflow_run.head_branch, 'renovate/')) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/deps'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -354,25 +300,13 @@ jobs:
       actions: read
       checks: read
       statuses: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-      # The comment as it was written. The scripts read it here, and it is never put into a command.
-      DEPENDENCY_UPDATER_COMMENT: ${{ github.event.comment.body }}
     outputs:
-      publish: ${{ steps.data.outputs.found }}
+      run: ${{ steps.deps.outputs.run }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
-
-      # The plugin. Pin `ref` to a commit you have read.
-      - name: Checkout the plugin
-        uses: actions/checkout@v6
-        with:
-          repository: praha-inc/claude-marketplace
-          path: .claude-marketplace
-          sparse-checkout: plugins/dependency-updater
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -384,22 +318,16 @@ jobs:
       # Decides whether there is anything to do, and writes no file. Claude is not started
       # when there is not: a check still runs, none failed, or the comment is no instruction.
       - name: Read the state
-        id: state
-        run: node .claude-marketplace/plugins/dependency-updater/scripts/state.ts "${PULL_REQUEST}" --check
+        id: deps
+        uses: praha-inc/claude-marketplace/plugins/dependency-updater/actions/fix@main
+        with:
+          allowed-tools: Bash(pnpm:*)
 
-      - name: Point origin/HEAD at the base branch
-        if: steps.state.outputs.run == 'true'
-        env:
-          BASE_BRANCH: ${{ github.event.repository.default_branch }}
-        run: git symbolic-ref refs/remotes/origin/HEAD "refs/remotes/origin/${BASE_BRANCH}"
-
-      - name: Prepare
-        if: steps.state.outputs.run == 'true'
+      - name: Run Claude
+        if: steps.deps.outputs.run == 'true'
         uses: anthropics/claude-code-action@v1
         env:
-          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: 1
-          BASH_DEFAULT_TIMEOUT_MS: 900000
-          BASH_MAX_TIMEOUT_MS: 900000
+          GH_TOKEN: ${{ github.token }}
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           github_token: ${{ github.token }}
@@ -408,93 +336,46 @@ jobs:
           # The App opened the pull request, and the action would otherwise refuse to run
           # node and the package manager for a comment on it.
           restrict_untrusted_prs: false
-          prompt: |
-            A dependency update pull request of ${{ github.repository }} needs work. Deal with it with the dependency-updater:fix skill.
-            Its arguments: ${{ env.PULL_REQUEST }}
-          claude_args: |
-            --permission-mode auto
-            --plugin-dir "${{ github.workspace }}/.claude-marketplace/plugins/dependency-updater"
-            --allowedTools "Skill,Agent,Read,Write,Edit,Glob,Grep,Bash(node:*),Bash(git:*),Bash(pnpm:*)"
-            --disallowedTools "Read(//proc/**),Workflow,ScheduleWakeup,CronCreate"
-
-      - name: Look for data to publish
-        id: data
-        if: steps.state.outputs.run == 'true'
-        run: |
-          if [ -f .claude/deps/run.json ]; then
-            echo "found=true" >> "${GITHUB_OUTPUT}"
-          fi
+          prompt: ${{ steps.deps.outputs.prompt }}
+          claude_args: ${{ steps.deps.outputs.claude-args }}
 
       - name: Upload the data
-        if: steps.data.outputs.found == 'true'
+        if: steps.deps.outputs.run == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: dependency-updater
           path: .claude/deps
           include-hidden-files: true
+          if-no-files-found: ignore
 
   publish:
     name: Publish
     needs: prepare
-    if: needs.prepare.outputs.publish == 'true'
+    if: needs.prepare.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: read
+      # To download the data.
+      actions: read
     steps:
-      - name: Create a token of the GitHub App
-        id: app-token
-        uses: actions/create-github-app-token@v2
+      - name: Publish
+        uses: praha-inc/claude-marketplace/plugins/dependency-updater/actions/publish@main
         with:
           app-id: ${{ vars.DEPENDENCY_UPDATER_APP_ID }}
           private-key: ${{ secrets.DEPENDENCY_UPDATER_PRIVATE_KEY }}
-
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          token: ${{ steps.app-token.outputs.token }}
-          fetch-depth: 0
-
-      # The script that publishes. Pin `ref` to the same commit as above.
-      - name: Checkout the plugin
-        uses: actions/checkout@v6
-        with:
-          repository: praha-inc/claude-marketplace
-          path: .claude-marketplace
-          sparse-checkout: plugins/dependency-updater
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: 24
-
-      - name: Download the data
-        uses: actions/download-artifact@v4
-        with:
-          name: dependency-updater
-          path: .claude/deps
-
-      # Which pull request the run is about is what the event says, not what the data says.
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-        run: |
-          id="$(gh api "/users/${APP_SLUG}[bot]" --jq .id)"
-          git config user.name "${APP_SLUG}[bot]"
-          git config user.email "${id}+${APP_SLUG}[bot]@users.noreply.github.com"
-          node .claude-marketplace/plugins/dependency-updater/scripts/publish.ts --pull-request "${PULL_REQUEST}"
 ```
 
-- `allowed_bots` names your App, with its slug in place of `your-app-slug`. The checks that completed were started by the App that pushed the branch, and the action does not run for a bot it was not told about.
-- `--permission-mode auto` is given because the action leaves it out once `allowed_bots` is set, and Claude could then not write to `.claude/deps`.
+- `allowed_bots` names your App, with its slug in place of `your-app-slug`. The checks that completed were started by the App that pushed the branch, and the action that runs Claude does not run for a bot it was not told about.
 - `restrict_untrusted_prs: false` is needed for the comments. The App opened the pull request, and for a comment on a pull request a bot opened, the action refuses to run `node` and the package manager, which is the first thing the skill does. It is safe to turn off here because the job holds a token that can only read, and runs the same code without that limit when checks complete.
-- The step that reads the state decides whether Claude is started, and writes nothing. The skill reads the state again when it starts, and prepares its data then: for a comment, the action replaces `.claude/` with the one of the base branch before Claude starts, so nothing a step put there earlier would be left.
-- The condition of the job only looks at whether a comment starts with `/deps`. That a space and an instruction follow is checked by the step that reads the state.
+- The arguments `actions/fix` hands to Claude hold `--permission-mode auto`, because the action that runs Claude leaves it out once `allowed_bots` is set, and Claude could then not write to `.claude/deps`.
+- `actions/fix` decides whether Claude is started, and writes nothing. The skill reads the state again when it starts, and prepares its data then: for a comment, the action that runs Claude replaces `.claude/` with the one of the base branch before Claude starts, so nothing a step put there earlier would be left.
+- Which pull request a run is about is read from the event, in the prepare job and again in the publish job: the pull request that was commented on, or the branch whose checks completed. The comment is read from the event as well, and is never put into a command.
+- The condition of the job keeps a runner from starting for every comment and every workflow that completes. `actions/fix` looks closer: a comment of a bot starts nothing, nor does a workflow that ran for a branch of another repository or for something else than a pull request, nor a comment that is `/deps` and nothing else.
 - The workflow starts whenever one of the workflows it lists completes, whatever their conclusion, and Claude is not started while a check still runs or when none failed. So the run that looks into a failure is the one the last workflow starts: list every workflow with a required check under `workflow_run`. It is not limited to workflows that failed, because where one workflow can still run after another has failed, the one that failed would start this workflow too early.
 - The checks that count are the ones the base branch requires, by a branch protection rule or a ruleset. Where the base branch requires none, all of them count.
 - A check that cannot run in the job, because it deploys or needs a secret, is judged from its log alone.
 - A workflow started by `workflow_run` or `issue_comment` is always the version on the default branch.
+- When Claude prepared nothing, the publish job says so and ends.
 - Everything else is as in the workflow that updates: the settings of Claude, the allowed tools, `DEPENDENCY_UPDATER_COPY`, submodules.
 
 What a run does when checks failed, with nobody asking:
@@ -589,7 +470,7 @@ A pull request merges on its own only when all of these hold:
 2. It holds nothing but its updates. The publish job reads that from the commit: lock files, and versions in the files the updates are declared in.
 3. It is not unresolved, and not one that waits for a decision.
 
-So a pull request with a fix never merges on its own, and neither does one a fix was pushed to later or one that was handed to you. Pass `--no-automerge` to `publish.ts` to have every pull request of a run wait.
+So a pull request with a fix never merges on its own, and neither does one a fix was pushed to later or one that was handed to you. Pass `--no-automerge` to `publish.ts`, or `automerge: false` to `actions/publish`, to have every pull request of a run wait.
 
 Merging on its own uses the auto-merge of GitHub, so it needs that setting turned on for the repository and a branch protection rule with required checks. Without them the pull requests stay open.
 
@@ -600,7 +481,7 @@ The token that can write exists in the publish job only, and that job runs no co
 - A file under `.github/` is only changed as [above](#files-under-github).
 - A branch has to be under the `branchPrefix` of your Renovate configuration, and is only replaced when this plugin pushed what is on it.
 - Whether a pull request merges on its own is read from its commit.
-- Which pull request a fix is about is what the workflow says, with `--pull-request`. Data of a fix can act on that pull request, and open individual pull requests for updates that pull request holds on GitHub, and nothing else.
+- Which pull request a fix is about is what the event says that started the workflow: `actions/publish` reads it there. Data of a fix can act on that pull request, and open individual pull requests for updates that pull request holds on GitHub, and nothing else.
 - The address of a page is built from the numbers of the run and of the artifact, for this repository.
 - A run is refused when the files under `.github/` of the base branch changed since it began.
 
@@ -627,7 +508,7 @@ What helps: `minimumReleaseAge` in your Renovate configuration, which keeps a re
 - Every run installs the dependencies and runs your scripts once for each group, one after the other by default. That takes time and disk space where there are many groups.
 - A group that is rebuilt is investigated again. The summaries of the run before are not kept.
 - What a fix changed later is in the description and in a comment of the pull request. The page stays as it was when the pull request was opened.
-- The branches start with the `branchPrefix` of your Renovate configuration, `renovate/` by default. When a preset sets it, where the publish script cannot read it, pass `--branch-prefix` to `publish.ts`.
+- The branches start with the `branchPrefix` of your Renovate configuration, `renovate/` by default. When a preset sets it, where the publish script cannot read it, pass `--branch-prefix` to `publish.ts`, or `branch-prefix` to `actions/publish`.
 - Commits are made without running git hooks, because they are built in a temporary worktree where the tools a hook calls are not installed.
 - All work happens in git worktrees under `.claude/worktrees/`. Your working tree and your current branch are not touched.
 

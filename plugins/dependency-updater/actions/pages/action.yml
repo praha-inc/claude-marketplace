@@ -1,0 +1,20 @@
+name: List the pages of a dependency update
+description: Names the pull requests of a run of the dependency-updater plugin that have a page, for the job that uploads each page.
+
+outputs:
+  names:
+    description: The names as a JSON list, for the matrix of the job that uploads the pages.
+    value: ${{ steps.pages.outputs.names }}
+  count:
+    description: How many there are.
+    value: ${{ steps.pages.outputs.count }}
+
+runs:
+  using: composite
+  steps:
+    - name: List the pages
+      id: pages
+      shell: bash
+      env:
+        SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: node "${SCRIPTS}/pages.ts"

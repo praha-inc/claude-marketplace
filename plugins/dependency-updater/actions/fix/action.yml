@@ -1,0 +1,53 @@
+name: Prepare a fix of a dependency update
+description: Decides whether there is anything to do about a pull request of the dependency-updater plugin, and gives the step that runs Claude its prompt and its arguments.
+
+inputs:
+  allowed-tools:
+    description: >-
+      The tools Claude may use besides the ones the plugin needs, as --allowedTools of Claude Code takes them,
+      separated by commas: the package manager of the repository and whatever its scripts are started with,
+      such as "Bash(pnpm:*)".
+    required: false
+    default: ''
+  pull-request:
+    description: >-
+      The number or the branch of the pull request the run is about. Leave it out in a workflow that a comment
+      or a completed workflow starts: the event names it.
+    required: false
+    default: ''
+
+outputs:
+  run:
+    description: Whether there is anything to do, as "true" or "false". Claude is only started when there is.
+    value: ${{ steps.prepare.outputs.run }}
+  reason:
+    description: Why there is nothing to do.
+    value: ${{ steps.prepare.outputs.reason }}
+  pull-request:
+    description: The pull request the run is about.
+    value: ${{ steps.prepare.outputs.pull-request }}
+  prompt:
+    description: The prompt for the step that runs Claude.
+    value: ${{ steps.prepare.outputs.prompt }}
+  claude-args:
+    description: The arguments of Claude Code for the step that runs Claude, one on a line.
+    value: ${{ steps.prepare.outputs.claude-args }}
+
+runs:
+  using: composite
+  steps:
+    # The comment is read from the file of the event, and never put into a command.
+    - name: Read the state
+      id: prepare
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ALLOWED_TOOLS: ${{ inputs.allowed-tools }}
+        PULL_REQUEST: ${{ inputs.pull-request }}
+        SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: |
+        if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null; then
+          echo "::error title=dependency-updater::The scripts of dependency-updater need Node.js 24 or later, and this job has $(node --version 2>/dev/null || echo none). Set it up before this step."
+          exit 1
+        fi
+        node "${SCRIPTS}/workflow.ts" fix --pull-request "${PULL_REQUEST}" --allowed-tools "${ALLOWED_TOOLS}"

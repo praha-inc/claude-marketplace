@@ -290,9 +290,10 @@ process.exitCode = await main(() => {
 
   const data = newPullRequest({
     name,
-    // Until something else is decided for it, all that is done is to say what was found.
+    // Until something else is decided for it, all that is done is to say what was found:
+    // to the person who asked, or else to the one the pull request is handed to.
     action: 'comment',
-    comment: judgement.decision === 'reply' ? 'reply' : 'hand-over',
+    comment: instruction === null ? 'hand-over' : 'reply',
     kind: marker.kind,
     branch: pullRequest.headRefName,
     title: pullRequest.title,

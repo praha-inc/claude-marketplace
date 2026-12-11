@@ -11,7 +11,8 @@
  * - `rebuild` applies the same updates again on the base branch as it is now. Not for a
  *   pull request someone else pushed to. A fix this plugin added is made again by the fixer.
  * - `hand-over` leaves a comment with what was found and gives the pull request to a
- *   person, from the part `left` of `details.json`.
+ *   person, from the part `left` of `details.json`. In a run a person asked for, it is the
+ *   answer to them instead, as `reply` is.
  * - `reply` answers an instruction that is not carried out, with the reason, likewise.
  *
  * A dependency is taken out of a group with split.ts instead, which rebuilds the group.
@@ -78,8 +79,11 @@ process.exitCode = await main(() => {
     }
     case 'hand-over': {
       data.action = 'comment';
-      data.comment = 'hand-over';
-      next = `Write what was found and what is left to do into ${files.details}, as the parts "problem", "cause" and "left", then run finish.ts ${fix.name}.`;
+      // A person who asked is answered. The pull request stays what it was: it is not marked as handed over.
+      data.comment = fix.instructed ? 'reply' : 'hand-over';
+      next = fix.instructed
+        ? `A person asked, so this is their answer. Write why it was not done and what is left to do into ${files.details}, as the parts "problem", "cause" and "left", then run finish.ts ${fix.name}.`
+        : `Write what was found and what is left to do into ${files.details}, as the parts "problem", "cause" and "left", then run finish.ts ${fix.name}.`;
       break;
     }
     case 'reply': {
@@ -99,6 +103,6 @@ process.exitCode = await main(() => {
     data.runs = [];
   }
   writePullRequest(root, data);
-  print({ decided: decision, name: fix.name, action: data.action, detailsFile: files.details, next });
+  print({ decided: decision, name: fix.name, action: data.action, ...(data.comment === null ? {} : { comment: data.comment }), detailsFile: files.details, next });
   return 0;
 });

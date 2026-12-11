@@ -1,5 +1,5 @@
 /*
- * The one stylesheet the page of a pull request is rendered with. report.ts inlines it, and the page
+ * The one stylesheet the page of a pull request is rendered with. page.ts inlines it, and the page
  * loads nothing else, so this file is the whole visual design.
  *
  * The tokens are those of PrAha's design system, the same ones the diagrams of the
@@ -191,22 +191,25 @@ code {
   white-space: nowrap;
 }
 
-/* -------------------------------------------------------- Investigation */
+/* -------------------------------------------------------------- History */
 
-/* What was found out about the update of an isolated pull request: what its reader decides from, so it comes first and is not folded. */
-.investigation {
+/* The history of an individual pull request: what its reader decides from, so it comes first and is not folded. */
+.history,
+.suggestions {
   display: flex;
   flex-direction: column;
   gap: var(--space-xs);
   scroll-margin-top: var(--space-md);
 }
 
-.investigation h2 {
+.history h2,
+.suggestions h2 {
   font-size: var(--font-size-100);
   font-weight: 700;
 }
 
-.investigation .parts {
+.history .parts,
+.suggestions .parts {
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
@@ -216,22 +219,31 @@ code {
   background: var(--color-surface);
 }
 
-.investigation .parts > * {
+.history .parts > *,
+.suggestions .parts > * {
   max-width: 52rem;
 }
 
-.investigation h3 {
+.history h3,
+.suggestions h3 {
   margin: 0 0 var(--space-xxs);
   color: var(--color-text-secondary);
   font-size: var(--font-size-75);
   font-weight: 700;
 }
 
-.investigation ul {
+.history ul,
+.suggestions ul {
   display: flex;
   flex-direction: column;
   gap: var(--space-xxs);
   padding-left: var(--space-lg);
+}
+
+/* What a reader may take up and nobody has to: said in a line, in the secondary colour. */
+.suggestions .lead {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-75);
 }
 
 /* -------------------------------------------------------------- Section */

@@ -50,7 +50,7 @@ For `proceed` it also prints:
 - `detailsFile`: the file the history is written to.
 - `publishedBy`: `workflow` when a later job publishes, `user` when the user does.
 
-Until you decide otherwise, the pull request directory is one that hands the pull request to a person.
+Until you decide otherwise, the pull request directory is one that hands the pull request to a person, or, when a person asked, one that answers them.
 
 ## 2. Find the commands of the repository
 
@@ -135,7 +135,7 @@ Read `instructionFile`. A person is waiting for what you do with it.
 
 - A fix a person asked for does not count towards the fixes that are made on their own.
 - When someone else pushed to the pull request (`untouched` is false), it is never rebuilt, and nothing is taken out of it: a change is added on top of it as a fix, and what cannot be done that way is answered.
-- When the instruction cannot be carried out (what it needs is not `allowed`, the fixer gave up), answer it: `decide.ts reply`, and write `detailsFile` as `{ "left": ["…"] }` with the reason. Then go to step 6.
+- When the instruction cannot be carried out (what it needs is not `allowed`, the fixer gave up, a group cannot be rebuilt without the dependency), answer it: `decide.ts reply`, and write `detailsFile` as `{ "problem": ["…"], "cause": ["…"], "left": ["…"] }` with what was tried, why it did not work, and what the person can do. `left` is required. Where step 3c says to hand the pull request over, this is what you do instead: a pull request is only handed over when its checks failed. Then go to step 6.
 
 The fixer keeps to what a fix may do also when the instruction asks for more: tests are not weakened, and files under `.github/` are not changed beyond the versions of the updates. Say so in the answer when that is why something was not done.
 

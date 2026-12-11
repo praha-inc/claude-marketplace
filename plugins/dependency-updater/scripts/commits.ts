@@ -75,12 +75,27 @@ const assertReleasedCommits = (file: string, patch: string, cache: Map<string, S
   }
 };
 
+/**
+ * The name and the commit of an update that pins what is used at a name that is no version:
+ * an action at a branch, as `@main`. One that is used at a version is told from its versions.
+ */
+const pinOf = (update: Update): { name: string; digest: string } | null => {
+  const name = update.currentValue ?? '';
+  const digest = update.newDigest ?? '';
+  const named = /^[A-Za-z_][\w./-]*$/.test(name) && !/^v\d/.test(name);
+  return update.updateType === 'pinDigest' && (update.currentDigest ?? '') === '' && named && /^[0-9a-f]{40}$/.test(digest) ? { name, digest } : null;
+};
+
 /** What the updates of a file are expected to change in it: the versions each moves from, and to. */
 export const expectedOf = (updates: Update[], file: string): Expected => {
-  return updates.filter((update) => update.packageFile === file).map((update) => ({
-    from: new Set([update.currentValue, update.currentDigest].flatMap((value) => versionsIn(value ?? ''))),
-    to: new Set([update.newValue, update.newVersion, update.newDigest].flatMap((value) => versionsIn(value ?? ''))),
-  }));
+  return updates.filter((update) => update.packageFile === file).map((update) => {
+    const pin = pinOf(update);
+    return {
+      from: new Set([update.currentValue, update.currentDigest].flatMap((value) => versionsIn(value ?? ''))),
+      to: new Set([update.newValue, update.newVersion, update.newDigest].flatMap((value) => versionsIn(value ?? ''))),
+      ...(pin === null ? {} : { pin }),
+    };
+  });
 };
 
 /**

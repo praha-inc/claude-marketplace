@@ -178,8 +178,8 @@ Say, in a few lines each:
 - the pull requests that will be opened or rebuilt, closed or rebased,
 - the dependencies that were taken out of their group, each with its reason,
 - the pull requests that are opened unresolved, and the ones given up, with the reason,
-- how many suggestions were recorded,
-- what was left alone (`left`, `excluded`, `ignored`, `problems`), and the dependencies Claude Code does not let anyone edit (`skipped`).
+- how many suggestions were recorded (`finish.ts` prints the number for each pull request),
+- what was left alone (`left`, `excluded`, `ignored`, `problems`), and the dependencies Renovate did not look into (`skipped`), each with the reason the plan gives for it. One of those reasons is that Claude Code does not let Claude edit the file: say that only of the entries that carry it.
 
 When `publishedBy` is `user`, nothing is on GitHub yet. Show the commands that put it there, and do not run them yourself:
 

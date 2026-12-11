@@ -988,6 +988,11 @@ process.exitCode = await main(() => {
   const count = (result: Outcome['result']): number => outcomes.filter((candidate) => candidate.result === result).length;
   print({ dryRun, outcomes });
   process.stdout.write(`Published: ${count('done')} done, ${count('skipped')} skipped, ${count('failed')} failed${dryRun ? ' (dry run)' : ''}\n`);
+  // Skipped without a word, a session that ended early would look like a run with little to do.
+  const unfinished = pullRequests.filter((data) => data.status !== 'ready' && data.status !== 'abandoned').map((data) => data.name);
+  if (inWorkflow() && 0 < unfinished.length) {
+    process.stdout.write(`::warning title=dependency-updater::${unfinished.length} pull request(s) were not finished when the session that prepared them ended, and are not published: ${unfinished.join(', ')}. The next run tries them again.\n`);
+  }
 
   // By hand, what a run leaves behind is tidied up once all of it is published. A run with
   // a failure is kept for whoever looks into it, and a job of a workflow leaves nothing.

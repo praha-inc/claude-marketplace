@@ -166,6 +166,12 @@ process.exitCode = await main(() => {
     if (individual.commits.start !== null) {
       throw new Error(`The work on "${values.into}" has begun, so nothing is added to it. Make a pull request directory of its own for these dependencies.`);
     }
+    // Two versions of one dependency cannot be applied to one declaration at the same time.
+    const held = new Set(individual.updates.map((update) => `${dependencyKey(update)}|${update.packageFile}`));
+    const twice = moved.find((update) => held.has(`${dependencyKey(update)}|${update.packageFile}`));
+    if (twice !== undefined) {
+      throw new Error(`"${values.into}" already holds an update of ${twice.depName} in ${twice.packageFile}, to another version. Two versions of one dependency do not go into one pull request: leave --into out, and this update gets a pull request of its own.`);
+    }
   }
   const files = filesOf(root, individual.name);
   mkdirSync(files.directory, { recursive: true });

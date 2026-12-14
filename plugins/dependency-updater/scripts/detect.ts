@@ -10,8 +10,8 @@
  * are needed are raised to info level with `logLevelRemap` (renovate-global.json), and the
  * log is read line by line as it is written.
  *
- * Renovate is also told to leave alone the files Claude Code does not let Claude edit: an
- * update nobody can apply is better not found.
+ * Renovate is also told to leave alone the files Claude Code does not let Claude edit, and
+ * the files that are symbolic links: an update nobody can apply is better not found.
  *
  * Those messages are not an interface Renovate promises to keep, and the latest version of
  * Renovate is run unless one is named. So a run whose report lists updates while the log
@@ -112,23 +112,65 @@ const isProtectedFile = (file: string): boolean => {
   return PROTECTED_FILES.includes(segments.at(-1) ?? '') || PROTECTED_DIRECTORIES.some((name) => directory.includes(`/${name}/`));
 };
 
+/** The mode git records for a symbolic link. */
+const LINK_MODE = '120000';
+
+const LINK_REASON = 'The file is a symbolic link. Renovate does not read one on GitHub, and Claude Code does not let Claude write through one, so this plugin leaves its updates alone.';
+
 /**
- * Writes the settings Renovate is run with: the ones of renovate-global.json, and a rule
- * that keeps the protected files out. The rule is forced, so that it holds whatever the
- * configuration of the repository says about those files.
+ * The files of the directory that are symbolic links, as git has them.
+ *
+ * On a hosting platform Renovate lists the regular files of a repository and nothing else.
+ * On the `local` platform it lists whatever git does, links among them, and reads what they
+ * point to. An update it finds that way cannot be applied: Claude Code refuses to write
+ * through a link, and what the link points to may not belong to the repository at all, as
+ * with a file of a submodule. So Renovate is told to leave these files alone here as well.
  */
-const writeGlobalConfig = (file: string): void => {
+const linkedFiles = (directory: string): string[] => {
+  const result = run('git', ['ls-files', '--stage', '-z'], { cwd: directory });
+  if (result.status !== 0) {
+    return [];
+  }
+  return result.stdout
+    .split('\0')
+    .filter((entry) => entry.startsWith(`${LINK_MODE} `) && entry.includes('\t'))
+    .map((entry) => entry.slice(entry.indexOf('\t') + 1));
+};
+
+/** Whether a file of the repository is a symbolic link, or is reached through one. */
+const isLinkedFile = (file: string, links: string[]): boolean => {
+  return links.some((link) => file === link || file.startsWith(`${link}/`));
+};
+
+/** A path as a pattern of `matchFileNames` that matches that path and no other. */
+const literalPattern = (file: string): string => {
+  return file.replaceAll(/[!()*+?@[\\\]{|}]/g, String.raw`\$&`);
+};
+
+/**
+ * Writes the settings Renovate is run with: the ones of renovate-global.json, and the rules
+ * that keep the protected files and the symbolic links out. The rules are forced, so that
+ * they hold whatever the configuration of the repository says about those files.
+ */
+const writeGlobalConfig = (file: string, links: string[]): void => {
   const settings: unknown = JSON.parse(readFileSync(GLOBAL_CONFIG, 'utf8'));
   if (!isRecord(settings)) {
     throw new Error(`${GLOBAL_CONFIG} does not hold the settings of Renovate.`);
   }
-  const rule = {
-    description: 'Files Claude Code does not let Claude edit.',
-    matchFileNames: [...PROTECTED_DIRECTORIES.map((name) => `**/${name}/**`), ...PROTECTED_FILES.map((name) => `**/${name}`)],
-    force: { enabled: false },
-  };
+  const added = [
+    {
+      description: 'Files Claude Code does not let Claude edit.',
+      matchFileNames: [...PROTECTED_DIRECTORIES.map((name) => `**/${name}/**`), ...PROTECTED_FILES.map((name) => `**/${name}`)],
+      force: { enabled: false },
+    },
+    {
+      description: 'Files that are symbolic links.',
+      matchFileNames: links.flatMap((link) => [literalPattern(link), `${literalPattern(link)}/**`]),
+      force: { enabled: false },
+    },
+  ].filter((rule) => 0 < rule.matchFileNames.length);
   const rules: unknown[] = Array.isArray(settings['packageRules']) ? settings['packageRules'] : [];
-  writeFileSync(file, `${JSON.stringify({ ...settings, packageRules: [...rules, rule] }, null, 2)}\n`);
+  writeFileSync(file, `${JSON.stringify({ ...settings, packageRules: [...rules, ...added] }, null, 2)}\n`);
 };
 
 const BRANCH_MESSAGE = 'generateBranchConfig';
@@ -365,7 +407,7 @@ type Report = {
  * Reads from Renovate's report what the log is checked against: how many updates Renovate
  * found, and which dependencies it did not look up.
  */
-const readReport = (reportFile: string): Report => {
+const readReport = (reportFile: string, links: string[]): Report => {
   const report: Report = { updates: 0, skipped: [] };
   const content: unknown = JSON.parse(readFileSync(reportFile, 'utf8'));
   const repositories = isRecord(content) && isRecord(content['repositories']) ? Object.values(content['repositories']) : [];
@@ -379,12 +421,15 @@ const readReport = (reportFile: string): Report => {
         report.updates += Array.isArray(dependency.updates) ? dependency.updates.length : 0;
         if (typeof dependency.skipReason === 'string' && typeof dependency.depName === 'string') {
           const file = stringOrNull(packageFile['packageFile']) ?? '';
-          report.skipped.push({
-            packageFile: file,
-            depName: dependency.depName,
-            // Of what the rule above disabled, Renovate only says that it is disabled, which reads as if the repository had.
-            reason: DISABLED_REASONS.has(dependency.skipReason) && isProtectedFile(file) ? PROTECTED_REASON : dependency.skipReason,
-          });
+          // Of what the rules above disabled, Renovate only says that it is disabled, which reads as if the repository had.
+          const disabled = DISABLED_REASONS.has(dependency.skipReason);
+          let reason = dependency.skipReason;
+          if (disabled && isProtectedFile(file)) {
+            reason = PROTECTED_REASON;
+          } else if (disabled && isLinkedFile(file, links)) {
+            reason = LINK_REASON;
+          }
+          report.skipped.push({ packageFile: file, depName: dependency.depName, reason });
         }
       }
     }
@@ -510,9 +555,10 @@ export const detect = async (directory: string, version: string = renovateVersio
   try {
     const reportFile = path.join(temporary, 'report.json');
     const configFile = path.join(temporary, 'renovate-global.json');
-    writeGlobalConfig(configFile);
+    const links = linkedFiles(directory);
+    writeGlobalConfig(configFile, links);
     const log = await runRenovate(directory, reportFile, configFile, version);
-    return toDetection(log, readReport(reportFile), version);
+    return toDetection(log, readReport(reportFile, links), version);
   } finally {
     rmSync(temporary, { recursive: true, force: true });
   }

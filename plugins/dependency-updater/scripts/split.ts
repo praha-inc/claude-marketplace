@@ -10,8 +10,8 @@
  * - `--dependency` names a dependency of the group, as its updates name it. Dependencies
  *   that are named together go into one pull request, named for the first.
  * - `--into` adds the dependencies to an individual pull request directory that was made in
- *   this run, instead of making one: dependencies that state the same thing belong together,
- *   also when they come from different groups.
+ *   this run, instead of making one: dependencies that state the same thing, or that need
+ *   one and the same change, belong together, also when they come from different groups.
  *
  * The group keeps the updates that are left, and has to be checked again with them: its
  * runner sets the declarations of what was taken out back, updates the lock file again and

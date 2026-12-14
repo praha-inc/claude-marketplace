@@ -95,6 +95,13 @@ That an update is a major one is no reason. Neither is a breaking change in some
 
 Put dependencies that state the same thing into one set, also when they come from different groups: a runtime and its type definitions, a framework and its plugins that must match. Two updates of one dependency to different versions, such as a minor one in one group and a major one in another, are not one set: each that has to leave gets a pull request of its own.
 
+Dependencies that need one and the same change are one set too, also when their reasons differ. Before you take anything out, lay the reasons and the places of everything that leaves next to each other, the ones the runners found and the ones the readers found:
+
+- Two of them name the same place, and what has to change there is the same. A library whose new version makes a check demand a newer runtime of a function, and the update of that runtime, both end in the line that names the runtime.
+- What one needs is only there with the update of the other: an API, an option or a value that the version in use does not have yet.
+
+Two pull requests would each hold half of that change: merging one without the other leaves the repository half changed, and both change the same lines. That two dependencies are declared in the same file, or change the same lock file, does not make them one set: only one change to the code does. When the reasons differ, give `split.ts` the reason of the dependency the change begins with, and write the reason of each into the plan (step 6).
+
 ## 5. Take them out
 
 For each set:

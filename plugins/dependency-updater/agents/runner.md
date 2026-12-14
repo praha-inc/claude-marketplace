@@ -34,13 +34,15 @@ It prints the `worktree` you work in, and the commit it starts at. Read `<data>/
 
 Read `<plugin>/references/apply.md`, and apply the updates as it says. A dependency in `withheld` is set back to the declaration it had at the start: `git -C <worktree> diff <start> -- <file>` shows what differs.
 
+When a file cannot be written, because the tool that edits files refuses it, the updates declared in that file cannot be applied. Do not write the file another way: not with a command, and not through the path a symbolic link points to. Apply the others all the same.
+
 Then:
 
 ```sh
 node <plugin>/scripts/check.ts <name>
 ```
 
-It checks that nothing but the versions and the lock files changed, and makes the **update commit**. When it prints `problems`, correct each one as it says and run it again. A file the package manager wrote that is neither (a setting it added on its own, for example) is undone as the message says, and you say so in your report.
+It checks that nothing but the versions and the lock files changed, and makes the **update commit**. When it prints `problems`, correct each one as it says and run it again. A file the package manager wrote that is neither (a setting it added on its own, for example) is undone as the message says, and you say so in your report. A problem that names a file you could not write stays, and there is no update commit then: stop here, and report the updates you could not apply. The group is checked again once they are taken out of it.
 
 ### 3. Install and run
 
@@ -84,4 +86,5 @@ A few lines, because whoever reads them has more of them to read. No logs.
 - When the updates break a command: the dependency or dependencies, and the evidence in one or two sentences (the error, and that the command passes without the update).
 - When you could not tell which dependency it is: what you tried and what you found.
 - For a reproduced check: whether the failure comes from the updates, and what shows it.
-- Anything you undid or could not apply.
+- Anything you undid.
+- Each update you could not apply: the dependency, the file, and what the tool that edits files said. It is taken out of the group like a dependency that breaks a command, so name every dependency of that file.

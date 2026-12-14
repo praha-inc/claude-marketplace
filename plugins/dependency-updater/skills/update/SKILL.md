@@ -30,7 +30,8 @@ Rules for every step:
 - Talk to the user in the language they use. Write what goes into a pull request in the language the recent pull requests of the repository are written in, or, where you cannot read those, in the language of its README, comments and documents. Tell every agent that language.
 - Run the commands of this skill one by one, not chained into one. Read all of what a script prints: do not cut it with `head`, `tail` or `grep`.
 - Everything is done in this one turn. The session ends when your turn ends, and nothing goes on after it: start no workflow, schedule no wake-up, and put no agent or command into the background. Start an agent or a skill, wait for its result, and go on. Do not end your turn while a pull request directory is neither `ready` nor `abandoned`: `finish.ts` prints the ones that are left as `remaining`, and what is left there is not published.
-- When a script fails, do what its message says. When that does not help, stop and report. Do not work out the updates by hand, and do not write the data a script writes in its place.
+- When a script fails, do what its message says. When that does not help, give up what it stands in the way of and go on with the rest: a pull request directory that cannot be finished is given up with `finish.ts <name> --abandon "<reason>"`, and the others are prepared all the same. Stop and report only when nothing can go on, as when `plan.ts` fails. Do not work out the updates by hand, and do not write the data a script writes in its place.
+- Nobody answers while you work. Do not end your turn with a question, or with a choice for someone to make: decide as this skill says, finish what can be finished, and put what a person has to look at into the report.
 
 The scripts are in `${CLAUDE_SKILL_DIR}/../../scripts/`, and the directory of the plugin, which the agents are given as `<plugin>`, is `${CLAUDE_SKILL_DIR}/../..`. They need Node.js and the GitHub CLI.
 
@@ -82,7 +83,7 @@ A dependency leaves its group for one of these reasons, and for no other:
 
 | Reason | When | Who finds it |
 |--------|------|--------------|
-| `failed` | A command fails, and this dependency is the cause. | runner |
+| `failed` | A command fails, and this dependency is the cause. Or the update cannot be applied at all, because the file it is declared in cannot be written. | runner |
 | `implicit` | The repository writes the same version where the update does not reach, or a dependency that has to move with it is updated alone. | reader |
 | `breaking` | The release notes say that something was removed, renamed or behaves differently, **and** the repository uses exactly that. Also when the commands pass. | reader |
 | `deprecated` | The release notes deprecate an API and name what replaces it, **and** the repository uses that API. | reader |
@@ -105,6 +106,8 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/split.ts" <group> --reason <reason> --de
 It makes the pull request directory of the individual pull request, with a name, a branch and a title it decides, and moves the summaries of the dependencies there. To add dependencies of another group to an individual pull request that this run made, give `--into <name of the individual pull request directory>` as well.
 
 Every group something was taken out of is checked again: start its `dependency-updater:runner` once more, with the same task. It sets the declarations of what left back, updates the lock file, and runs the commands. When they still fail, it reports the next dependency, and you come back to step 4 with it. A group with no update left is not opened, and `split.ts` says so.
+
+An update that cannot be applied leaves its group like one that fails, so that the rest of the group is opened. Its individual pull request directory is given up right away, with the reason the runner gave: its fixer could not apply the update either. Do not look for another way to write the file, and do not have an agent do it. Go on with the other directories, and name the dependency and the file in your report, so that a person can update it or exclude it in the Renovate configuration.
 
 A group whose failure cannot be traced to a dependency is given up, with what was found:
 

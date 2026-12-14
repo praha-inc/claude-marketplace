@@ -1,28 +1,28 @@
 <!--#
-  The page of a pull request: what its updates change, as their review summarised it.
-  report.ts fills it in from the session, once for each pull request, and it is the only shape
-  such a page ever has, so that every pull request is described the same way. The design is
-  assets/report.css, which report.ts puts in for {{styles}}. The page loads nothing and runs
-  nothing: keep it so.
+  The page of a pull request: what its updates change, as the readers of their release notes
+  summarised it. page.ts fills it in from the pull request directory, once for each pull
+  request, and it is the only shape such a page ever has, so that every pull request is
+  described the same way. The design is assets/report.css, which page.ts puts in for
+  {{styles}}. The page loads nothing and runs nothing: keep it so.
 
-  {{name}}                                   A value. report.ts escapes it, except where it wrote the
+  {{name}}                                   A value. page.ts escapes it, except where it wrote the
                                              HTML itself: the styles, and the text of a summary, in
                                              which code stands in <code>.
   <!-- each name --> … <!-- end each name -->  Once for each entry of a list, whose values come first.
   <!-- if name --> … <!-- end if name -->      Only when the value is there: a text that is not empty,
                                              a list with an entry.
 
-  A name that report.ts does not give is an error, and so is a block that is not closed.
+  A name that page.ts does not give is an error, and so is a block that is not closed.
 
   The page                title, repository, number, branch, baseRef, kind, prepared, styles,
-                          investigationTitle, investigation, sections
-  A part of what was      title, entries
-  found out
+                          history, sections, suggestions
+  A part of the history   title, entries
   An entry                text
   A section               impact, label, count, open, dependencies
   A dependency            anchor, name, versions, types, headline, changes, places, files, sourceUrl,
                           notesUrl, notesLabel
   A change, a place       text
+  A suggestion            name, entries
 
   A section holds the dependencies of one mark, and the page has one for each mark that has
   any, what needs a look first. Every dependency is a <details>: in a section that is `open`,
@@ -34,9 +34,9 @@
   leads to it, and the rest of its line folds its list. Where the window is not wide, the
   counts under the title lead to the sections instead.
 
-  The page of an isolated pull request says first what was found out about its update: why it
-  is held back, or what broke with it and what was changed. That has the same parts on every
-  page, which investigation.ts names.
+  The page of an individual pull request says first how it came about: why it is a pull
+  request of its own, what was wrong and what was changed. That has the same parts on every
+  page, which details.ts names. The suggestions come last: nobody has to act on them.
 #-->
 <!doctype html>
 <html lang="en">
@@ -54,9 +54,9 @@
 <body>
 <div class="page">
 <nav class="contents" aria-label="Sections">
-  <!-- if investigation -->
-  <a class="category" href="#investigation">{{investigationTitle}}</a>
-  <!-- end if investigation -->
+  <!-- if history -->
+  <a class="category" href="#history">How this pull request came about</a>
+  <!-- end if history -->
   <!-- each sections -->
   <details data-impact="{{impact}}" open>
     <summary><a class="category" href="#{{impact}}">{{label}}</a> <span class="count">{{count}}</span></summary>
@@ -65,32 +65,35 @@
     </ul>
   </details>
   <!-- end each sections -->
+  <!-- if suggestions -->
+  <a class="category" href="#suggestions">Suggestions</a>
+  <!-- end if suggestions -->
 </nav>
 <main class="report">
   <header>
     <h1>{{title}}</h1>
-    <p>{{repository}}<!-- if number --> {{number}}<!-- end if number -->: <code>{{branch}}</code> into <code>{{baseRef}}</code>. {{kind}}. Prepared {{prepared}}.</p>
+    <p>{{repository}}<!-- if number --> {{number}}<!-- end if number -->: <code>{{branch}}</code> into <code>{{baseRef}}</code>. {{kind}} Prepared {{prepared}}.</p>
     <p class="counts">
       <!-- each sections --><a class="badge" data-impact="{{impact}}" href="#{{impact}}">{{count}} × {{label}}</a><!-- end each sections -->
     </p>
     <p class="notice">Summarised by Claude from the release notes of each dependency, and not checked by anyone. Read the notes of a dependency before relying on what is said about it here.</p>
   </header>
 
-  <!-- if investigation -->
-  <section class="investigation" id="investigation">
-    <h2>{{investigationTitle}}</h2>
+  <!-- if history -->
+  <section class="history" id="history">
+    <h2>How this pull request came about</h2>
     <div class="parts">
-      <!-- each investigation -->
+      <!-- each history -->
       <div>
         <h3>{{title}}</h3>
         <ul>
           <!-- each entries --><li>{{text}}</li><!-- end each entries -->
         </ul>
       </div>
-      <!-- end each investigation -->
+      <!-- end each history -->
     </div>
   </section>
-  <!-- end if investigation -->
+  <!-- end if history -->
 
   <!-- each sections -->
   <section class="section" id="{{impact}}" data-impact="{{impact}}">
@@ -127,6 +130,23 @@
     </div>
   </section>
   <!-- end each sections -->
+
+  <!-- if suggestions -->
+  <section class="suggestions" id="suggestions">
+    <h2>Suggestions</h2>
+    <p class="lead">What these versions add that could improve code this repository has. Nothing was changed for them. To have one made, comment <code>/deps</code> followed by what to do on the pull request.</p>
+    <div class="parts">
+      <!-- each suggestions -->
+      <div>
+        <h3>{{name}}</h3>
+        <ul>
+          <!-- each entries --><li>{{text}}</li><!-- end each entries -->
+        </ul>
+      </div>
+      <!-- end each suggestions -->
+    </div>
+  </section>
+  <!-- end if suggestions -->
 </main>
 </div>
 </body>

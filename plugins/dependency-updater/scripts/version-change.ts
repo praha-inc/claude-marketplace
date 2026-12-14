@@ -68,7 +68,28 @@ export type Expected = {
   /** A version an update moves away from, and one it moves to. */
   from: Set<string>;
   to: Set<string>;
+  /**
+   * For an update that pins a name that is no version, such as a branch an action is used
+   * at: the name, and the commit it is pinned to.
+   */
+  pin?: { name: string; digest: string };
 }[];
+
+/** A line that names an action or a reusable workflow, and nothing after it. */
+const USES = /^\s*(?:-\s*)?uses:\s*[\w./@-]+$/;
+
+/**
+ * Whether `added` is `removed` with the name of a branch pinned to a commit the way an
+ * update says: `uses: owner/action@main` becomes `uses: owner/action@<commit> # main`, and
+ * nothing else changes. A branch is no version, so the rule for versions below does not
+ * know it.
+ */
+const pinsName = (removed: string, added: string, expected: Expected): boolean => {
+  const line = removed.trimEnd();
+  return USES.test(line) && expected.some(({ pin }) => {
+    return pin !== undefined && line.endsWith(`@${pin.name}`) && added === `${line.slice(0, -pin.name.length)}${pin.digest} # ${pin.name}`;
+  });
+};
 
 const moves = (expected: Expected, from: string, to: string): boolean => {
   // A commit or a digest is not given up for a name that can be moved, such as a tag.
@@ -99,6 +120,9 @@ const pinsAsExpected = (removed: string, added: string, expected: Expected): boo
  * version that changes also has to be one of those.
  */
 export const isVersionChange = (removed: string, added: string, expected?: Expected): boolean => {
+  if (expected !== undefined && pinsName(removed, added, expected)) {
+    return true;
+  }
   const before = unpinned(removed);
   const after = unpinned(added);
   if (before.replaceAll(VERSION, '\0') !== after.replaceAll(VERSION, '\0')) {

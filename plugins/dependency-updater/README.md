@@ -281,17 +281,26 @@ on:
     types: [created]
 
 # One run for each pull request at a time. A second run for the same one waits for the first.
+# A comment that does not start with `/deps` gets a group of its own, so that it cancels no run that waits.
 concurrency:
-  group: dependency-updater-fix-${{ github.event.issue.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch }}
+  group: >-
+    dependency-updater-fix-${{
+    (github.event_name == 'issue_comment' && !startsWith(github.event.comment.body, '/deps') && github.run_id) ||
+    github.event.issue.number ||
+    github.event.workflow_run.pull_requests[0].number ||
+    github.event.workflow_run.head_branch
+    }}
   cancel-in-progress: false
 
 jobs:
   prepare:
     name: Prepare
-    # The checks of a branch of this plugin (`renovate/` is the `branchPrefix` of the Renovate
-    # configuration), whatever their conclusion. Or a comment on a pull request that starts with `/deps`.
+    # The checks of a branch of this plugin in this repository (`renovate/` is the `branchPrefix` of the
+    # Renovate configuration), whatever their conclusion. Or a comment on a pull request that starts with `/deps`.
     if: >-
-      (github.event_name == 'workflow_run' && startsWith(github.event.workflow_run.head_branch, 'renovate/')) ||
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        startsWith(github.event.workflow_run.head_branch, 'renovate/')) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/deps'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -371,7 +380,8 @@ jobs:
 - The arguments `actions/fix` hands to Claude hold `--permission-mode auto`, because the action that runs Claude leaves it out once `allowed_bots` is set, and Claude could then not write to `.claude/deps`.
 - `actions/fix` decides whether Claude is started, and writes nothing. The skill reads the state again when it starts, and prepares its data then: for a comment, the action that runs Claude replaces `.claude/` with the one of the base branch before Claude starts, so nothing a step put there earlier would be left.
 - Which pull request a run is about is read from the event, in the prepare job and again in the publish job: the pull request that was commented on, or the branch whose checks completed. The comment is read from the event as well, and is never put into a command.
-- The condition of the job keeps a runner from starting for every comment and every workflow that completes. `actions/fix` looks closer: a comment of a bot starts nothing, nor does a workflow that ran for a branch of another repository, a branch without an open pull request of this plugin, or a comment that is `/deps` and nothing else. A workflow that runs on a push to the branch counts like one that runs for the pull request.
+- A concurrency group holds one run that waits, and a newer run takes its place and cancels it. Every comment on a pull request starts this workflow, the answers of the plugin among them, and a run whose job is skipped enters the group all the same. So a comment that does not start with `/deps` is given a group of its own, named after the run: it would otherwise cancel a request or a fix that waits for the run before it.
+- The condition of the job keeps a runner from starting for every comment and every workflow that completes, and for a workflow that ran for a branch of a fork. `actions/fix` looks closer: a comment of a bot starts nothing, nor does a workflow that ran for a branch of another repository, a branch without an open pull request of this plugin, or a comment that is `/deps` and nothing else. A workflow that runs on a push to the branch counts like one that runs for the pull request.
 - The workflow starts whenever one of the workflows it lists completes, whatever their conclusion, and Claude is not started while a check still runs or when none failed. So the run that looks into a failure is the one the last workflow starts: list every workflow with a required check under `workflow_run`. It is not limited to workflows that failed, because where one workflow can still run after another has failed, the one that failed would start this workflow too early.
 - The checks that count are the ones the base branch requires, by a branch protection rule or a ruleset. Where the base branch requires none, all of them count.
 - A check that cannot run in the job, because it deploys or needs a secret, is judged from its log alone.

@@ -473,6 +473,10 @@ An update in such a file could not be applied, and would take its whole group wi
 
 Update these files yourself, or let Renovate do it in a run of its own, on another branch prefix.
 
+The same holds for a file that is a symbolic link, such as a `compose.yml` that points into a submodule. Claude Code does not write through a link, and what it points to may belong to another repository. Renovate does not read such a file on GitHub either, so the plugin tells it to leave them alone here too, and the report lists their dependencies as skipped. Update them where the file really is.
+
+An update that turns out not to be applicable during a run, for a reason the plugin did not foresee, is taken out of its group, and its own pull request is given up. The group is opened without it, and the report names the dependency and the file.
+
 ### What merges on its own
 
 A pull request merges on its own only when all of these hold:

@@ -145,15 +145,14 @@ const aboutOf = (named: string | undefined): About => {
       const completed = isRecord(event['workflow_run']) ? event['workflow_run'] : {};
       const from = isRecord(completed['head_repository']) ? completed['head_repository'] : {};
       const branch = textOf(completed['head_branch']);
-      if (completed['event'] !== 'pull_request') {
-        return { kind: 'none', reason: 'The workflow that completed was not started for a pull request.' };
-      }
       if (from['full_name'] !== process.env['GITHUB_REPOSITORY']) {
         return { kind: 'none', reason: 'The workflow that completed ran for a branch of another repository.' };
       }
       if (!PLAIN_BRANCH.test(branch)) {
         return { kind: 'none', reason: 'The workflow that completed ran for a branch whose name is not one this plugin gives.' };
       }
+      // Whatever started that workflow: one that runs on a push to the branch gives the pull
+      // request a check as well, and state.ts finds the open pull request of the branch.
       return { kind: 'fix', pullRequest: branch, comment: '' };
     }
     default: {

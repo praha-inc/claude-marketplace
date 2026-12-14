@@ -423,6 +423,8 @@ A pull request someone else pushed to is left to that person: nothing is done fo
 
 Nothing else moves a dependency: not that an update is a major one, not a breaking change in something your code does not use. A dependency nothing is wrong with stays where Renovate put it.
 
+Dependencies that need one and the same change share a pull request, also when they left their group for different reasons. When a new version of a library makes a check demand a newer runtime, and the runtime is updated as well, both end in the line that names the runtime: two pull requests would each hold half of that change. That two dependencies change the same lock file does not put them together.
+
 When the release notes show an API that would improve code you have, nothing is changed and nothing is moved. It is recorded as a **suggestion**, on the page of the pull request. Ask for it with a `/deps` comment when you want it.
 
 ### An individual pull request

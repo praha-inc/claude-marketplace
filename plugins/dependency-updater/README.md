@@ -8,6 +8,8 @@ The same look leaves a summary of each update behind: a line in the description 
 
 Once a pull request is open, it can be changed with a comment: `/deps`, followed by what to do.
 
+What is written for people to read is in Japanese: the descriptions of the pull requests, the comments on them and the pages, the text of this plugin and what Claude writes there alike, whatever language the repository is written in. The titles of the pull requests follow the ones Renovate gives, and are not translated.
+
 Renovate is used to find the updates and to read your configuration, but not to open pull requests: it runs locally, as a command, and changes nothing. That is what lets a group lose one dependency without a change to the configuration.
 
 **Who this is for.** A private repository where everyone who can write or comment is trusted: a comment on a pull request is followed as an instruction, and what the description of a pull request says about itself is believed. Do not use it on a public repository, or on one that takes pull requests from forks. The dependencies are not trusted: see [What is guarded, and what is not](#what-is-guarded-and-what-is-not).
@@ -443,10 +445,10 @@ Each pull request says, for every dependency, what the update means for your rep
 
 | Label | Meaning |
 |-------|---------|
-| Needs a change here | A change the notes name applies to a place in the repository. |
-| Breaking changes, none found in use here | The notes name changes that break code, and no place they apply to was found. |
-| No release notes read | There were no notes to read. |
-| No breaking change | The notes name no such change. |
+| このリポジトリで変更が必要 | A change the notes name applies to a place in the repository. |
+| 破壊的変更あり（このリポジトリでの使用は見つからず） | The notes name changes that break code, and no place they apply to was found. |
+| リリースノートを読んでいない | There were no notes to read. |
+| 破壊的変更なし | The notes name no such change. |
 
 The description links to a page with the rest: the places in your repository, the changes by version, the suggestions, and links to the notes. The page is an artifact of the workflow run, so it opens for anyone who can read the repository and is signed in, for as long as the artifacts of the run are kept (90 days by default). It holds no script and loads nothing.
 

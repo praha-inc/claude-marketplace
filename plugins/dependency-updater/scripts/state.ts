@@ -191,7 +191,8 @@ const judge = (target: string, base: string | undefined, instruction: string | n
     return instruction === null ? { decision: 'stop', reason, pullRequest } : { decision: 'reply', reason, pullRequest, marker };
   };
   if (pullRequest.state !== 'OPEN') {
-    return refuse('The pull request is not open.');
+    // Japanese, because it is the answer a person who asked is given in a comment.
+    return refuse('このPRは開いていません。');
   }
   // No answer either: publish.ts only writes to pull requests into the base branch it is run for.
   if (pullRequest.baseRefName !== baseRef) {

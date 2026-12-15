@@ -39,11 +39,18 @@ export const LIMITS = { headline: 200, entry: 300, changes: 8, places: 12, sugge
 
 /** The words an impact is shown with, in the description and on the page. */
 export const IMPACT_LABELS: Record<Impact, string> = {
-  affected: 'Needs a change here',
-  breaking: 'Breaking changes, none found in use here',
-  unknown: 'No release notes read',
-  none: 'No breaking change',
+  affected: 'このリポジトリで変更が必要',
+  breaking: '破壊的変更あり（このリポジトリでの使用は見つからず）',
+  unknown: 'リリースノートを読んでいない',
+  none: '破壊的変更なし',
 };
+
+/**
+ * The line of a description that says how many dependencies it leaves out, as it is written
+ * now and as it was written in English before: a pull request that takes dependencies out
+ * of another one does not take this line along.
+ */
+export const LEFT_OUT = /^(?:説明が長くなるため、残り\d+件の依存関係は|\d+ more .* left out here)/;
 
 const isImpact = (value: unknown): value is Impact => {
   return typeof value === 'string' && (IMPACTS as string[]).includes(value);
@@ -213,7 +220,7 @@ export const notesLink = (data: PullRequestData, depName: string): { url: string
     return null;
   }
   return source === 'releases'
-    ? { url: `https://github.com/${repository}/releases`, label: 'Releases' }
+    ? { url: `https://github.com/${repository}/releases`, label: 'リリース' }
     : { url: `https://github.com/${repository}/blob/HEAD/${source}`, label: source };
 };
 
@@ -230,20 +237,20 @@ export const summaryBlock = (data: PullRequestData, summaries: Summary[], page: 
     const summary = summaries.find((candidate) => candidate.depName === depName);
     const name = `**${plainMarkdown(depName)}** ${plainMarkdown(targetNames(data.updates, depName))}`;
     if (summary === undefined) {
-      return `- ${name}: no summary, its release notes were not read in this run.`;
+      return `- ${name}: 要約はありません。この実行では、リリースノートを読んでいません。`;
     }
-    const label = summary.impact === 'none' ? '' : `**${IMPACT_LABELS[summary.impact]}.** `;
+    const label = summary.impact === 'none' ? '' : `**${IMPACT_LABELS[summary.impact]}。** `;
     const notes = notesLink(data, depName);
     return `- ${name}: ${label}${toMarkdown(summary.headline)}${notes === null ? '' : ` [${notes.label}](${notes.url})`}`;
   });
   const left = names.length - shown.length;
   return [
     BLOCKS.summary[0],
-    '### What changes',
-    ...(page === null ? [] : [`**[Open the details of each update](${page})**: what changed between the versions, and where it bears on this repository. The page is kept as long as the artifacts of the workflow run.`]),
+    '### 変更の内容',
+    ...(page === null ? [] : [`**[各更新の詳細を開く](${page})**: バージョンの間で何が変わったか、このリポジトリのどこに関係するかを載せています。ページは、ワークフローの実行のアーティファクトが残っている間だけ開けます。`]),
     ...(lines.length === 0 ? [] : [lines.join('\n')]),
-    ...(left === 0 ? [] : [`${left} more ${left === 1 ? 'dependency is' : 'dependencies are'} left out here for the length of this description${page === null ? '' : ', and shown on the page'}.`]),
-    '<sub>Summarised by Claude from the release notes of each dependency, and not checked by anyone: read the notes before relying on a line.</sub>',
+    ...(left === 0 ? [] : [`説明が長くなるため、残り${left}件の依存関係はここでは省いています${page === null ? '' : '（ページには載っています）'}。`]),
+    '<sub>Claudeが各依存関係のリリースノートから要約したもので、誰も確認していません。内容に頼る前に、ノートを読んでください。</sub>',
     BLOCKS.summary[1],
   ].join('\n\n');
 };

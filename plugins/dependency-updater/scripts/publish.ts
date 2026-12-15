@@ -36,7 +36,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { assertWorkflowsKept, onlyUpdates } from './commits.ts';
-import { detailsMarkdown, hasDetails, readDetails } from './details.ts';
+import { detailsMarkdown, hasDetails, HISTORY_TITLE, readDetails } from './details.ts';
 import {
   blockOf,
   BLOCKS,
@@ -70,7 +70,7 @@ import {
   withMarker,
   withSemanticPrefix,
 } from './shared.ts';
-import { IMPACTS, readSummaries, summaryBlock } from './summaries.ts';
+import { IMPACTS, LEFT_OUT, readSummaries, summaryBlock } from './summaries.ts';
 import { cut, plainMarkdown, toMarkdown } from './text.ts';
 
 import type { ActionType, Marker, PullRequestData, Run, Update } from './shared.ts';
@@ -267,13 +267,11 @@ type Description = {
 const renderBody = (description: Description): string => {
   const { kind, updates, automerge, unresolved } = description;
   const names = new Set(updates.map((update) => update.depName));
-  const merging = automerge ? 'It merges on its own once its checks pass.' : 'It does not merge on its own.';
-  let introduction = `This pull request updates ${names.size === 1 ? 'one dependency' : `${names.size} dependencies`}. ${merging}`;
+  const merging = automerge ? 'チェックが通ると、自動でマージされます。' : '自動ではマージされません。';
+  let introduction = `このPRは、${names.size}件の依存関係を更新します。${merging}`;
   if (kind === 'individual') {
-    const taken = names.size === 1
-      ? 'This update was taken out of its group, into a pull request of its own: the reason is below.'
-      : 'These updates were taken out of their group, into a pull request of their own: the reason is below.';
-    introduction = `${taken} ${unresolved ? 'The scripts of this repository do not pass with it yet: what is left to do is below. ' : ''}${merging} It is not moved to newer versions.`;
+    const taken = 'グループから取り出した更新を、個別のPRにしたものです。理由は下にあります。';
+    introduction = `${taken}${unresolved ? 'このリポジトリのスクリプトは、まだ通っていません。残っている作業は下にあります。' : ''}${merging}より新しいバージョンには追従しません。`;
   }
 
   const shown = updates.slice(0, description.rows ?? updates.length);
@@ -282,16 +280,16 @@ const renderBody = (description: Description): string => {
     return `| ${name} | ${describeChange(update, (version) => `\`${version}\``)} | ${update.updateType} | \`${update.packageFile}\` |`;
   });
   const footer = kind === 'group'
-    ? 'The branch is rebuilt when the updates of the group change. A commit pushed to it by someone else stops that.'
-    : 'While this pull request is open, the dependency stays out of its group. Closing it without merging keeps this version out for good.';
+    ? 'グループの更新が変わると、ブランチは作り直されます。ほかの誰かがコミットをpushすると、作り直されなくなります。'
+    : 'このPRが開いている間、この依存関係はグループに入りません。マージせずに閉じると、このバージョンは以後も見送られます。';
 
   return [
     introduction,
     // Before the table: what a reader comes for, and the link to the page, which a long table would push out of sight.
     ...[description.summary, description.details, description.fix].filter((part) => part !== ''),
-    ['| Package | Change | Type | File |', '|---|---|---|---|', ...rows].join('\n'),
-    ...(shown.length < updates.length ? [`${updates.length - shown.length} more updates are left out of this table for the length of this description.`] : []),
-    `---\n<sub>Created by dependency-updater from the Renovate configuration of this repository. ${footer} To ask for a change, comment \`${TRIGGER}\` followed by what to do.</sub>`,
+    ['| パッケージ | 変更 | 種類 | ファイル |', '|---|---|---|---|', ...rows].join('\n'),
+    ...(shown.length < updates.length ? [`説明が長くなるため、残り${updates.length - shown.length}件の更新はこの表から省いています。`] : []),
+    `---\n<sub>dependency-updaterが、このリポジトリのRenovateの設定から作成しました。${footer}変更を頼むには、\`${TRIGGER}\`に続けて内容をコメントしてください。</sub>`,
     '',
   ].join('\n\n');
 };
@@ -315,7 +313,7 @@ const keptSummary = (body: string, updates: Update[]): string => {
  * out was said of the other pull request.
  */
 const takenSummary = (body: string, updates: Update[]): string => {
-  const lines = keptSummary(body, updates).split('\n').filter((line) => !/^\d+ more .* left out here/.test(line));
+  const lines = keptSummary(body, updates).split('\n').filter((line) => !LEFT_OUT.test(line));
   return lines.some((line) => line.startsWith('- **')) ? lines.join('\n').replaceAll(/\n{3,}/g, '\n\n') : '';
 };
 
@@ -562,7 +560,7 @@ const open = (context: Context, data: PullRequestData): Outcome => {
     updates,
     automerge,
     unresolved,
-    details: data.kind === 'individual' ? historyBlock(BLOCKS.details, 'How this pull request came about', context, data.name) : '',
+    details: data.kind === 'individual' ? historyBlock(BLOCKS.details, HISTORY_TITLE, context, data.name) : '',
     fix: '',
   }, marker, (only) => (earlier === '' ? summaryBlock(shownData, summaries, page, only) : earlier));
 
@@ -597,7 +595,7 @@ const open = (context: Context, data: PullRequestData): Outcome => {
   }
   if (existing !== null && context.about !== null && session.fix?.instructed === true && data.kind === 'individual') {
     // The commits a reviewer may have read are gone from the branch, so say what replaced them.
-    comment(pullRequest.number, 'This pull request was rebuilt on the base branch, as asked: its updates were applied again.');
+    comment(pullRequest.number, '依頼のとおり、このPRをベースブランチの上で作り直しました。更新を適用し直しています。');
   }
 
   const change = existing === null ? 'Created' : 'Rebuilt';
@@ -655,12 +653,12 @@ const push = (context: Context, data: PullRequestData): Outcome => {
     delete next.unresolved;
   }
   const { details } = readDetails(root, data.name);
-  const said = hasDetails(details) ? detailsMarkdown(details) : `Pushed a fix: ${toMarkdown(message)}`;
+  const said = hasDetails(details) ? detailsMarkdown(details) : `修正をpushしました: ${toMarkdown(message)}`;
   recorded(context, pullRequest.headRefName, head, data.head, () => {
-    return gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], rewrittenBody(pullRequest, next, historyBlock(BLOCKS.fix, 'The latest fix', context, data.name)));
+    return gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], rewrittenBody(pullRequest, next, historyBlock(BLOCKS.fix, '最新の修正', context, data.name)));
   });
   const instructed = session.fix?.instructed === true;
-  comment(pullRequest.number, [`### ${instructed ? 'A fix was pushed, as asked' : 'A fix was pushed for the failed checks'}`, said, instructed ? COMMENT_MARKERS.fixRequested : COMMENT_MARKERS.fixAuto].join('\n\n'));
+  comment(pullRequest.number, [`### ${instructed ? '依頼のとおり、修正をpushしました' : '失敗したチェックに対する修正をpushしました'}`, said, instructed ? COMMENT_MARKERS.fixRequested : COMMENT_MARKERS.fixAuto].join('\n\n'));
 
   return outcome(data, 'done', `Pushed a fix to #${pullRequest.number}.`, { url: pullRequest.url, warnings });
 };
@@ -750,7 +748,7 @@ const rerun = (context: Context, data: PullRequestData): Outcome => {
   for (const id of runs) {
     gh(['run', 'rerun', String(id), '--failed']);
   }
-  comment(pullRequest.number, ['### The failed jobs are run once more', 'The failure does not look related to the updates of this pull request.', text, COMMENT_MARKERS.rerun(pullRequest.headRefOid)].join('\n\n'));
+  comment(pullRequest.number, ['### 失敗したジョブをもう一度実行します', 'この失敗は、このPRの更新とは関係がなさそうです。', text, COMMENT_MARKERS.rerun(pullRequest.headRefOid)].join('\n\n'));
   return outcome(data, 'done', `Ran the failed jobs of #${pullRequest.number} again.`, { url: pullRequest.url });
 };
 
@@ -762,7 +760,7 @@ const leaveComment = (context: Context, data: PullRequestData): Outcome => {
     if (context.dryRun) {
       return outcome(data, 'done', `Would answer the instruction on #${pullRequest.number} with a comment.`);
     }
-    comment(pullRequest.number, ['### This was not done', text].join('\n\n'));
+    comment(pullRequest.number, ['### 対応しませんでした', text].join('\n\n'));
     return outcome(data, 'done', `Answered the instruction on #${pullRequest.number} with a comment.`, { url: pullRequest.url });
   }
   if (context.dryRun) {
@@ -775,7 +773,7 @@ const leaveComment = (context: Context, data: PullRequestData): Outcome => {
     // The description said that it merges on its own, which stops being true here.
     gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], rewrittenBody(pullRequest, { ...marker, automerge: false }, null));
   }
-  comment(pullRequest.number, ['### This pull request needs a person', text, COMMENT_MARKERS.handOver(pullRequest.headRefOid)].join('\n\n'));
+  comment(pullRequest.number, ['### このPRは人の対応が必要です', text, COMMENT_MARKERS.handOver(pullRequest.headRefOid)].join('\n\n'));
   return outcome(data, 'done', `Handed #${pullRequest.number} over with a comment.`, { url: pullRequest.url, warnings });
 };
 
@@ -839,7 +837,7 @@ const reportSplit = (context: Context, pullRequests: PullRequestData[], outcomes
   });
   const number = context.about.pullRequest.number;
   const closed = pullRequests.some((data) => data.pullRequest === number && data.action === 'close');
-  comment(number, ['These updates were moved to pull requests of their own:', lines.join('\n'), ...(closed ? [] : ['This pull request holds the updates that are left.'])].join('\n\n'));
+  comment(number, ['次の更新を、個別のPRに移しました。', lines.join('\n'), ...(closed ? [] : ['このPRには、残りの更新が入っています。'])].join('\n\n'));
 };
 
 /**

@@ -224,6 +224,15 @@ export const COMMENT_MARKERS = {
   handOver: (head: string): string => `<!-- dependency-updater:hand-over ${head} -->`,
 } as const;
 
+/**
+ * Why a group is closed. It is the comment the pull request is closed with, so it is
+ * Japanese, like everything this plugin writes for people to read.
+ */
+export const CLOSE_NOTES = {
+  moved: 'このグループの更新は、すべて個別のPRに移りました。',
+  gone: 'Renovateに、このグループの更新がなくなりました。',
+} as const;
+
 const MARKER = /<!-- dependency-updater:state:v2:([A-Za-z0-9+/=]+) -->/;
 
 /** What stands around the parts of a description that publish.ts writes anew or keeps as they are. */
@@ -358,11 +367,11 @@ export const describeChange = (update: Update, mark: (version: string) => string
     return `${mark(update.currentValue ?? '')} → ${mark(update.newValue)}`;
   }
   if (!rewritesDeclaration(update)) {
-    return `→ ${mark(update.newVersion ?? update.newValue ?? '')} (lock file)`;
+    return `→ ${mark(update.newVersion ?? update.newValue ?? '')}（ロックファイル）`;
   }
   const short = (digest: string | null): string => (digest ?? '').replace(/^sha\d+:/, '').slice(0, 7);
   return update.currentDigest === null
-    ? `${mark(update.currentValue ?? '')} pinned to ${mark(short(update.newDigest))}`
+    ? `${mark(update.currentValue ?? '')} を ${mark(short(update.newDigest))} に固定`
     : `${mark(short(update.currentDigest))} → ${mark(short(update.newDigest))}`;
 };
 

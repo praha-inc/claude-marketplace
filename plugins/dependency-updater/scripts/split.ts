@@ -26,6 +26,7 @@ import { assignUnits } from './notes.ts';
 import { directoryName } from './reconcile.ts';
 import {
   checkoutRoot,
+  CLOSE_NOTES,
   dependencyKey,
   filesOf,
   individualBranch,
@@ -219,7 +220,7 @@ process.exitCode = await main(() => {
     removeWorktree(root, groupFiles.worktree);
     group.action = 'close';
     group.status = 'ready';
-    group.note = 'Every update of this group is now in a pull request of its own.';
+    group.note = CLOSE_NOTES.moved;
     writePullRequest(root, group);
     next = `The group "${group.name}" has no update left: its pull request #${group.pullRequest} is closed when the run is published.`;
   }

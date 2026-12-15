@@ -20,15 +20,18 @@ export type Details = Record<string, string[]>;
 /** How long a sentence may be, in characters, and how many a part may hold. */
 export const DETAILS_LIMITS = { entry: 400, entries: 8 };
 
-/** The parts of a history, in the order they are shown. */
+/** The title a history is shown under, in the description of a pull request and on its page. */
+export const HISTORY_TITLE = 'このPRの経緯';
+
+/** The parts of a history, in the order they are shown. The titles are read by people, so they are Japanese like everything this plugin writes for them. */
 export const DETAILS_PARTS = [
-  { key: 'reason', title: 'Why this is a pull request of its own' },
-  { key: 'problem', title: 'What was wrong' },
-  { key: 'cause', title: 'The cause' },
-  { key: 'changed', title: 'What was changed' },
-  { key: 'verified', title: 'How it was verified' },
-  { key: 'review', title: 'What the reviews found' },
-  { key: 'left', title: 'What is left to do' },
+  { key: 'reason', title: '個別のPRにした理由' },
+  { key: 'problem', title: '問題' },
+  { key: 'cause', title: '原因' },
+  { key: 'changed', title: '変更したこと' },
+  { key: 'verified', title: '確認したこと' },
+  { key: 'review', title: 'レビューの結果' },
+  { key: 'left', title: '残っている作業' },
 ] as const;
 
 export type DetailsKey = (typeof DETAILS_PARTS)[number]['key'];
@@ -105,6 +108,6 @@ export const hasDetails = (details: Details): boolean => 0 < detailsParts(detail
 export const detailsMarkdown = (details: Details): string => {
   return [
     ...detailsParts(details).flatMap(({ title, entries }) => [`**${title}**`, entries.map((entry) => `- ${toMarkdown(entry)}`).join('\n')]),
-    '<sub>Written by Claude from what it looked into, and not checked by anyone: look at the places it names before relying on it.</sub>',
+    '<sub>Claudeが調べた内容から書いたもので、誰も確認していません。内容に頼る前に、挙げられている箇所を見てください。</sub>',
   ].join('\n\n');
 };

@@ -12,7 +12,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { detailsParts } from './details.ts';
+import { detailsParts, HISTORY_TITLE } from './details.ts';
 import { describeChange } from './shared.ts';
 import { dependencyNames, IMPACT_LABELS, IMPACTS, notesLink } from './summaries.ts';
 import { fill, html } from './template.ts';
@@ -26,24 +26,24 @@ import type { Values } from './template.ts';
 const ROOT = path.join(import.meta.dirname, '..');
 
 /** What the page says of a dependency nobody summarised. */
-const NOT_SUMMARISED = 'No summary: the release notes of this update were not read in this run.';
+const NOT_SUMMARISED = '要約はありません。この実行では、この更新のリリースノートを読んでいません。';
 
 /** Why an individual pull request is one, in the words its page starts with. */
 const REASON_WORDS: Record<Reason, string> = {
-  failed: 'Taken out of its group: the scripts of the repository failed with it.',
-  implicit: 'Taken out of its group: the repository states the same version in places the update does not reach.',
-  breaking: 'Taken out of its group: a change that breaks code applies to this repository.',
-  deprecated: 'Taken out of its group: it deprecates something this repository uses.',
-  decision: 'Taken out of its group, to wait for a decision: the repository says not to update it as it is.',
-  requested: 'Taken out of its group at the request of a person.',
+  failed: 'グループから取り出した更新です。この更新で、リポジトリのスクリプトが失敗しました。',
+  implicit: 'グループから取り出した更新です。更新が届かない場所にも、同じバージョンが書かれています。',
+  breaking: 'グループから取り出した更新です。コードを壊す変更が、このリポジトリに当てはまります。',
+  deprecated: 'グループから取り出した更新です。このリポジトリが使っているものが、非推奨になります。',
+  decision: 'グループから取り出した更新で、判断を待っています。リポジトリが、このままでは更新しないように指定しています。',
+  requested: '人の依頼で、グループから取り出した更新です。',
 };
 
 /** What kind of pull request it is, for the person who decides about it. */
 const kindOf = (data: PullRequestData): string => {
   if (data.kind === 'group') {
-    return data.automerge.wanted ? 'Group, asked to merge on its own once its checks pass.' : 'Group, does not merge on its own.';
+    return data.automerge.wanted ? 'グループです。チェックが通ると、自動でマージされます。' : 'グループです。自動ではマージされません。';
   }
-  return `${REASON_WORDS[data.reason ?? 'requested']}${data.unresolved ? ' The scripts of the repository do not pass yet.' : ''}`;
+  return `${REASON_WORDS[data.reason ?? 'requested']}${data.unresolved ? 'リポジトリのスクリプトは、まだ通っていません。' : ''}`;
 };
 
 const distinct = (values: string[]): string[] => [...new Set(values)];
@@ -116,6 +116,7 @@ export const renderPage = (session: Run, data: PullRequestData, read: { summarie
     prepared: `${prepared.toISOString().slice(0, 16).replace('T', ' ')} UTC`,
     // The one value that is not text: the stylesheet of this plugin.
     styles: html(readFileSync(path.join(ROOT, 'assets', 'report.css'), 'utf8')),
+    historyTitle: HISTORY_TITLE,
     history: data.kind === 'individual' ? detailsParts(read.details).map(({ title, entries }) => ({ title, entries: list(entries) })) : [],
     sections: sectionsOf(data, read.summaries),
     suggestions: suggestionsOf(read.suggestions),

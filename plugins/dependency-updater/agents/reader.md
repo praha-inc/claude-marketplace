@@ -50,7 +50,7 @@ Dependencies that state the same thing, such as a runtime and its type definitio
 
 ## Write the summaries
 
-Write the `summaryFile` as JSON, in the language you were told the pull requests of the repository are written in, and in English when you were not told:
+Write the `summaryFile` as JSON, in the language you were told the pull requests of the repository are written in, and in Japanese when you were not told:
 
 ```json
 {

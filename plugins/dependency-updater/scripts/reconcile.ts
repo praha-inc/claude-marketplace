@@ -3,7 +3,7 @@
  * the pull requests that are on GitHub. It reads nothing itself, so that it can be given any
  * state to decide on, and Claude has no part in it.
  */
-import { BASE_NAME, dependencyKey, newPullRequest, slug, targetKey, updateKey } from './shared.ts';
+import { BASE_NAME, CLOSE_NOTES, dependencyKey, newPullRequest, slug, targetKey, updateKey } from './shared.ts';
 
 import type { DetectedBranch } from './detect.ts';
 import type { Marker, PullRequestData, Update } from './shared.ts';
@@ -159,7 +159,7 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
       if (group.headRefOid !== marker.head) {
         leave(group, 'Someone else pushed to the branch, so it is no longer rebuilt.');
       } else if (updates.length === 0) {
-        existing(group, 'close', 'Every update of this group is now in a pull request of its own.');
+        existing(group, 'close', CLOSE_NOTES.moved);
       } else if (!sameUpdates(marker, updates)) {
         open(branch, updates, group, 'The updates of the group have changed.');
       } else if (group.mergeable === 'CONFLICTING') {
@@ -178,7 +178,7 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
       continue;
     }
     if (pullRequest.headRefOid === marker.head) {
-      existing(pullRequest, 'close', 'Renovate no longer has updates for this group.');
+      existing(pullRequest, 'close', CLOSE_NOTES.gone);
     } else {
       leave(pullRequest, 'Renovate no longer has updates for this group, but someone else pushed to the branch, so it is not closed.');
     }

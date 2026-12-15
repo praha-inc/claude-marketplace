@@ -27,7 +27,7 @@ Renovate decides what is updated and how it is grouped. Scripts read and write o
 
 Rules for every step:
 
-- Talk to the user in the language they use. Write what goes into a pull request in the language the recent pull requests of the repository are written in, or, where you cannot read those, in the language of its README, comments and documents. Tell every agent that language.
+- Talk to the user in the language they use. Write what goes into a pull request in Japanese, whatever language the repository is written in: the text the scripts put around yours is Japanese. Tell every agent that language.
 - Run the commands of this skill one by one, not chained into one. Read all of what a script prints: do not cut it with `head`, `tail` or `grep`.
 - Everything is done in this one turn. The session ends when your turn ends, and nothing goes on after it: start no workflow, schedule no wake-up, and put no agent or command into the background. Start an agent or a skill, wait for its result, and go on. Do not end your turn while a pull request directory is neither `ready` nor `abandoned`: `finish.ts` prints the ones that are left as `remaining`, and what is left there is not published.
 - When a script fails, do what its message says. When that does not help, give up what it stands in the way of and go on with the rest: a pull request directory that cannot be finished is given up with `finish.ts <name> --abandon "<reason>"`, and the others are prepared all the same. Stop and report only when nothing can go on, as when `plan.ts` fails. Do not work out the updates by hand, and do not write the data a script writes in its place.

@@ -20,7 +20,7 @@ The pull request, and the instruction if one was given with the command: $ARGUME
 
 Rules for every step:
 
-- Talk to the user in the language they use. Write what goes into the pull request in the language it is written in. Tell every agent that language.
+- Talk to the user in the language they use. Write what goes into the pull request in Japanese, whatever language it was written in before: the text the scripts put around yours is Japanese. Tell every agent that language.
 - Run the commands of this skill one by one, not chained into one. Read all of what a script prints: do not cut it with `head`, `tail` or `grep`.
 - Everything is done in this one turn. The session ends when your turn ends, and nothing goes on after it: start no workflow, schedule no wake-up, and put no agent or command into the background. Start an agent or a skill, wait for its result, and go on. Do not end your turn while a pull request directory is neither `ready` nor `abandoned`: `finish.ts` prints the ones that are left as `remaining`, and what is left there is not published.
 - When a script fails, do what its message says. When that does not help, stop and report. Do not read the pull request with `gh` yourself, and do not write the data a script writes in its place.

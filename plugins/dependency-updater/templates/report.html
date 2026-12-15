@@ -15,7 +15,7 @@
   A name that page.ts does not give is an error, and so is a block that is not closed.
 
   The page                title, repository, number, branch, baseRef, kind, prepared, styles,
-                          history, sections, suggestions
+                          historyTitle, history, sections, suggestions
   A part of the history   title, entries
   An entry                text
   A section               impact, label, count, open, dependencies
@@ -37,9 +37,11 @@
   The page of an individual pull request says first how it came about: why it is a pull
   request of its own, what was wrong and what was changed. That has the same parts on every
   page, which details.ts names. The suggestions come last: nobody has to act on them.
+
+  The words of the page are Japanese, like everything this plugin writes for people to read.
 #-->
 <!doctype html>
-<html lang="en">
+<html lang="ja">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -53,9 +55,9 @@
 </head>
 <body>
 <div class="page">
-<nav class="contents" aria-label="Sections">
+<nav class="contents" aria-label="目次">
   <!-- if history -->
-  <a class="category" href="#history">How this pull request came about</a>
+  <a class="category" href="#history">{{historyTitle}}</a>
   <!-- end if history -->
   <!-- each sections -->
   <details data-impact="{{impact}}" open>
@@ -66,22 +68,22 @@
   </details>
   <!-- end each sections -->
   <!-- if suggestions -->
-  <a class="category" href="#suggestions">Suggestions</a>
+  <a class="category" href="#suggestions">提案</a>
   <!-- end if suggestions -->
 </nav>
 <main class="report">
   <header>
     <h1>{{title}}</h1>
-    <p>{{repository}}<!-- if number --> {{number}}<!-- end if number -->: <code>{{branch}}</code> into <code>{{baseRef}}</code>. {{kind}} Prepared {{prepared}}.</p>
+    <p>{{repository}}<!-- if number --> {{number}}<!-- end if number -->: <code>{{branch}}</code> → <code>{{baseRef}}</code>。{{kind}}{{prepared}}に作成。</p>
     <p class="counts">
-      <!-- each sections --><a class="badge" data-impact="{{impact}}" href="#{{impact}}">{{count}} × {{label}}</a><!-- end each sections -->
+      <!-- each sections --><a class="badge" data-impact="{{impact}}" href="#{{impact}}">{{label}}: {{count}}件</a><!-- end each sections -->
     </p>
-    <p class="notice">Summarised by Claude from the release notes of each dependency, and not checked by anyone. Read the notes of a dependency before relying on what is said about it here.</p>
+    <p class="notice">Claudeが各依存関係のリリースノートから要約したもので、誰も確認していません。ここに書かれた内容に頼る前に、その依存関係のノートを読んでください。</p>
   </header>
 
   <!-- if history -->
   <section class="history" id="history">
-    <h2>How this pull request came about</h2>
+    <h2>{{historyTitle}}</h2>
     <div class="parts">
       <!-- each history -->
       <div>
@@ -109,7 +111,7 @@
         <div class="body">
           <!-- if places -->
           <div>
-            <h4>In this repository</h4>
+            <h4>このリポジトリでの箇所</h4>
             <ul>
               <!-- each places --><li>{{text}}</li><!-- end each places -->
             </ul>
@@ -117,13 +119,13 @@
           <!-- end if places -->
           <!-- if changes -->
           <div>
-            <h4>What changed</h4>
+            <h4>変更点</h4>
             <ul>
               <!-- each changes --><li>{{text}}</li><!-- end each changes -->
             </ul>
           </div>
           <!-- end if changes -->
-          <p class="files">{{types}} · {{files}}<!-- if sourceUrl --> · <a href="{{sourceUrl}}" rel="noopener noreferrer">Source</a><!-- end if sourceUrl --><!-- if notesUrl --> · <a href="{{notesUrl}}" rel="noopener noreferrer">{{notesLabel}}</a><!-- end if notesUrl --></p>
+          <p class="files">{{types}} · {{files}}<!-- if sourceUrl --> · <a href="{{sourceUrl}}" rel="noopener noreferrer">ソース</a><!-- end if sourceUrl --><!-- if notesUrl --> · <a href="{{notesUrl}}" rel="noopener noreferrer">{{notesLabel}}</a><!-- end if notesUrl --></p>
         </div>
       </details>
       <!-- end each dependencies -->
@@ -133,8 +135,8 @@
 
   <!-- if suggestions -->
   <section class="suggestions" id="suggestions">
-    <h2>Suggestions</h2>
-    <p class="lead">What these versions add that could improve code this repository has. Nothing was changed for them. To have one made, comment <code>/deps</code> followed by what to do on the pull request.</p>
+    <h2>提案</h2>
+    <p class="lead">これらのバージョンで加わったもののうち、このリポジトリのコードを良くできそうなものです。これらのための変更は、何もしていません。取り入れるには、PRに<code>/deps</code>に続けて内容をコメントしてください。</p>
     <div class="parts">
       <!-- each suggestions -->
       <div>

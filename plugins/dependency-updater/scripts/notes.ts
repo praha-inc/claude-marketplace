@@ -386,8 +386,9 @@ export const saveNotes = async (directory: string, updates: Update[], read: Read
   // them for all of those packages, so that a reader reads them once and not once for each name.
   const keyOf = (index: number): string | null => {
     const { text } = described[index] as Described;
-    const { from, to } = versionsOf(targets[index] as Update);
-    return text === null ? null : [from?.join('.') ?? '', to?.join('.') ?? '', text].join('\n');
+    const update = targets[index] as Update;
+    const { from, to } = versionsOf(update);
+    return text === null ? null : [update.sourceUrl ?? '', from?.join('.') ?? '', to?.join('.') ?? '', text].join('\n');
   };
   const sharing = new Map<string, number[]>();
   for (const index of targets.keys()) {

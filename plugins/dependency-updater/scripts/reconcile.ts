@@ -203,7 +203,8 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
     if (pullRequest.mergeable !== 'CONFLICTING' && pullRequest.mergeStateStatus === 'BEHIND' && marker.automerge && untouched) {
       existing(pullRequest, 'rebase', 'The base branch requires branches to be up to date before merging.');
     } else if (pullRequest.mergeable === 'CONFLICTING') {
-      leave(pullRequest, `The branch conflicts with the base branch. A pull request of its own is not rebuilt on its own: comment "/deps rebuild this pull request" on it. Closing it turns that version down.`);
+      const closing = marker.reason === 'improvement' ? 'Closing it turns the rewrite down, and the update goes back into its group.' : 'Closing it turns that version down.';
+      leave(pullRequest, `The branch conflicts with the base branch. A pull request of its own is not rebuilt on its own: comment "/deps rebuild this pull request" on it. ${closing}`);
     }
   }
 

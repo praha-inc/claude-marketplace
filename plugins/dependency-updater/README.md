@@ -413,7 +413,7 @@ Its description says how it came about: why it is a pull request of its own, wha
 
 When the scripts still fail after five rounds, the pull request is opened all the same and says so: taking the dependency out is what lets the rest of the group be merged.
 
-It is not moved to newer versions, and not rebuilt when it conflicts with the base branch. Ask for a rebuild with a `/deps` comment: the update is applied again on the base branch, and the fix is made again. Closing it instead turns that version down.
+It is not moved to newer versions, and not rebuilt when it conflicts with the base branch. Ask for a rebuild with a `/deps` comment: the update is applied again on the base branch, and the fix is made again. Closing it instead turns that version down, or the rewrite when it was opened for an improvement.
 
 ### What an update changes
 

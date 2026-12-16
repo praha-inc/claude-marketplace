@@ -85,7 +85,10 @@ export type ActionType = 'open' | 'push' | 'rebase' | 'close' | 'rerun' | 'comme
  */
 export type Status = 'pending' | 'planned' | 'built' | 'ready' | 'abandoned';
 
-/** The release notes of one dependency, as notes.ts saved them. */
+/**
+ * The release notes of one dependency, as notes.ts saved them. Dependencies that are released
+ * together have the same notes, and their entries name the same file.
+ */
 export type NotesEntry = {
   depName: string;
   /** The version the repository has, and the one the update leads to, as Renovate wrote them. */

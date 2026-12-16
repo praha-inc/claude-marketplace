@@ -97,7 +97,7 @@ That an update is a major one is no reason. Neither is a breaking change in some
 **An `improvement` sends a working update to a person**, who has to read a rewrite before the update is merged. Hold each one to what makes it worth that, and drop it when one of these does not hold:
 
 - The place holds, today, the code that would be rewritten. Something the repository could start to use is a suggestion.
-- The notes show that the maintainers released it as stable, and not as an experiment, a preview or behind a flag.
+- The notes show that the maintainers released it as stable, and not as an experiment, a preview or behind a flag. That they set new projects up with it, or ship a command that rewrites to it, shows that, also for something you remember as an experiment: the notes are newer than what you remember.
 - The rewrite says the same thing as the code does now. What changes behaviour is for a person to ask for.
 - The dependency is not in `turnedDown` of its group: a person closed the pull request of this rewrite before, and `split.ts` refuses it.
 

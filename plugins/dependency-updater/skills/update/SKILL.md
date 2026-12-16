@@ -150,7 +150,7 @@ A group has no changes besides its updates, and its commands were run, so nothin
 node "${CLAUDE_SKILL_DIR}/../../scripts/finish.ts" <name>
 ```
 
-It checks the summaries, writes the commit out as a patch, writes the page of the pull request, and the directory is `ready`. When it prints `problems`, correct what each names (a summary a reader wrote in a wrong form is corrected in its file) and run it again.
+It checks the summaries, writes the commit out as a patch, and the directory is `ready`. When it prints `problems`, correct what each names (a summary a reader wrote in a wrong form is corrected in its file) and run it again.
 
 ## 8. Build the individual pull requests
 

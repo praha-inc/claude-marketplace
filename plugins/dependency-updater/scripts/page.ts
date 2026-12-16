@@ -4,6 +4,9 @@
  * dependency, and the page holds the rest: the points and places of every summary, the
  * history of an individual pull request, and the suggestions.
  *
+ * publish.ts writes it when it opens the pull request, and publishes it as an artifact of
+ * the pull request.
+ *
  * The page is the template `templates/report.html` with the stylesheet `assets/report.css`,
  * filled in here: whoever wrote a summary decides what it says, and never what the page is.
  * Every value is written as text, and the page allows itself neither scripts nor requests,

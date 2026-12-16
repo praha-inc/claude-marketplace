@@ -552,9 +552,6 @@ export const worktreePath = (root: string, name: string): string => {
   return path.join(root, WORKTREES_DIRECTORY, `${WORKTREE_PREFIX}${name === BASE_NAME ? BASE_NAME : assertName(name)}`);
 };
 
-/** The name of the file the page of a pull request is written to. A workflow uploads it as an artifact, which takes that name. */
-export const pageName = (name: string): string => `dependency-updates-${name}.html`;
-
 /** The files of a pull request directory. */
 export const filesOf = (root: string, name: string): { directory: string; data: string; notes: string; units: string; summaries: string; plan: string; details: string; patches: string; updatePatch: string; fixPatch: string; page: string; description: string; logs: string; instruction: string; worktree: string } => {
   const directory = pullRequestDirectory(root, name);
@@ -569,8 +566,8 @@ export const filesOf = (root: string, name: string): { directory: string; data: 
     patches: path.join(directory, 'patches'),
     updatePatch: path.join(directory, 'patches', '0001-update.patch'),
     fixPatch: path.join(directory, 'patches', '0002-fix.patch'),
-    page: path.join(directory, pageName(name)),
     description: path.join(directory, 'description.md'),
+    page: path.join(directory, 'page.html'),
     logs: path.join(directory, 'logs'),
     instruction: path.join(directory, 'instruction.md'),
     worktree: worktreePath(root, name),

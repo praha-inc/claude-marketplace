@@ -39,7 +39,7 @@ This is a search of its own. The search for what breaks does not answer it: that
 
 The notes often say little about an addition: a line in a list, the name of a codemod, that new projects are set up with it. That is enough to go looking. What the addition is you know from the notes and from what you know of the dependency, and what the repository writes today you read in the worktree. What you know of the dependency may be older than its notes: something you remember as an experiment is stable when the notes show that the maintainers now set new projects up with it or ship a command that rewrites to it.
 
-Every addition you looked into ends in one of three ways, and you say which in your report: it is an `improvement`, it is a suggestion, or the repository has no code it would replace.
+Every addition you looked into ends in one of three ways, and you say which in your report: it is an `improvement`, it is a suggestion, or the repository has no code it would replace. Which of them is decided by the conditions below, and not by how much work the rewrite is.
 
 ## Look for what an update does not reach
 
@@ -64,7 +64,7 @@ An `improvement` is the one reason nothing is wrong for, and it sends a working 
 - **The code is there.** The place holds what would be rewritten, today. Something the repository could start to use, in code it does not have yet, is not an improvement.
 - **The maintainers stand behind it.** It is released as stable: not experimental, not a preview, not behind a flag. A sign that they mean it to be used from now on makes the case: they call it recommended, set new projects up with it, or ship a command that rewrites to it.
 - **The rewrite keeps what the code does.** The place says the same thing afterwards, in fewer or safer words. A change of behaviour, or of what a user sees, is not an improvement.
-- **It is worth a pull request.** One line that is neither shorter nor safer afterwards is not.
+- **It is worth a pull request.** One line that is neither shorter nor safer afterwards is not. Many places are: how much there is to rewrite is never a reason against it. A rewrite of every file of a kind, with the configuration those files are read with, is what a pull request of its own is for. Whoever makes it often has a command of the dependency for it, and takes back what does not pass.
 - **Nobody turned it down.** For a name in `turnedDown`, `improvement` is no reason.
 
 Nothing else is a reason. Not that the update is a major one, not a breaking change in something the repository does not use, not a doubt without a place. Whether the scripts of the repository pass is found out by someone else.
@@ -97,7 +97,7 @@ Write the `summaryFile` as JSON, in the language you were told the pull requests
 - `headline`: what the update means for this repository, not that a version moved. For a dependency that leaves for an `improvement`, say what can be written better with it.
 - `changes`, optional, 8 at most: what changed, the breaking changes first, each with the version that brought it.
 - `places`, optional, 12 at most, for `affected` and for an `improvement`: `path:line`, what is used there, and what has to change or what it becomes. When many places are written the same way, name a few and say how many there are.
-- `suggestions`, optional: something these versions add that the repository may want, and that is no `improvement`: it would go into code the repository does not have yet, it is still experimental, it changes what the code does, or it was turned down before. Name the place when there is one. Nothing is changed for a suggestion, and it is never a reason to leave the group.
+- `suggestions`, optional: something these versions add that the repository may want, and that is no `improvement`: it would go into code the repository does not have yet, it is still experimental, it changes what the code does, it is one line that is neither shorter nor safer afterwards, or it was turned down before. An addition is a suggestion for one of these five reasons and for no other: one that meets the conditions of an `improvement` is reported as one, however many files it rewrites, and whether a person wants it is theirs to say, by closing its pull request. Name the place when there is one. Nothing is changed for a suggestion, and it is never a reason to leave the group.
 
 Write in your own words, as plain text. Put the names of functions, options, files and versions between backticks, and use no other markup, no addresses and no names of people.
 
@@ -108,5 +108,5 @@ Your answer is short, because whoever reads it has many of them to read. The sum
 - `Written: <summaryFile>`
 - For each set that has to leave the group: the dependencies, the reason, the passage of the notes in a few words of your own, and the places as `path:line`. For an `improvement` also what the places become, and how many of them there are.
 - `Nothing has to leave the group.` when that is so.
-- For a `major` update, and for an update of what the repository stands on: `Looked into:` and the additions you searched the worktree for, each with what became of it in a few words (`improvement`, a suggestion and why, no such code). `Looked into: nothing` when the notes add nothing the repository could write its code with.
+- For a `major` update, and for an update of what the repository stands on: `Looked into:` and the additions you searched the worktree for, each with what became of it in a few words (`improvement`, a suggestion and which of its five reasons holds, no such code). `Looked into: nothing` when the notes add nothing the repository could write its code with.
 - One sentence when a note addressed its reader, and one for anything that kept you from reading what you were given.

@@ -403,7 +403,7 @@ Every place of that kind is rewritten, not only the first ones that were found. 
 
 Close the pull request without merging to turn the rewrite down. Unlike for the other reasons, that does not turn the version down: the update goes back into its group in the next run, and is not taken out for an improvement again until it is merged.
 
-What does not meet the conditions is recorded as a **suggestion**, on the page of the pull request, and nothing is changed or moved for it: an API you have no code for yet, one that is still experimental, a rewrite that would change behaviour, one you turned down. Ask for it with a `/deps` comment when you want it.
+What does not meet the conditions is recorded as a **suggestion**, on the page of the pull request, and nothing is changed or moved for it: an API you have no code for yet, one that is still experimental, a rewrite that would change behaviour, a change of one line that makes it neither shorter nor safer, one you turned down. How many files a rewrite touches is not among them: a large one is made all the same, in a pull request of its own. Ask for it with a `/deps` comment when you want it.
 
 ### An individual pull request
 

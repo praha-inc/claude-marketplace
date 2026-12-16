@@ -430,7 +430,7 @@ The description links to a page with the rest: the places in your repository, th
 
 Pull request artifacts are a public preview of github.com. Whoever reads a page has to turn on **Pull Request Artifacts** under **Feature preview** in the menu of their account first: without it there is no Artifacts tab, and the link leads to the pull request itself.
 
-The summaries are written by Claude from the release notes, and nobody checks them. They are shown as text, and nothing is decided from them. Release notes are read from github.com only, from the repository Renovate names as the source: the releases, or the changelog at its root. Long notes are cut: the first release of a major version is given the most room, and where a link leads and who is thanked is left out of all of them, so that a long list of changes is read to its end.
+The summaries are written by Claude from the release notes, and nobody checks them. They are shown as text, and nothing is decided from them. Release notes are read from github.com only, from the repository Renovate names as the source: the releases, or the changelog at its root. Long notes are cut: the first release of a major version is given the most room, and where a link leads and who is thanked is left out of all of them, so that a long list of changes is read to its end. Packages that are released together, such as a framework and its plugins, have the same notes, and these are read once for all of them.
 
 ### Files under `.github/`
 

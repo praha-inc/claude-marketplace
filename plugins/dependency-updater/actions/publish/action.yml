@@ -48,7 +48,7 @@ runs:
         fi
         node "${SCRIPTS}/workflow.ts" about --pull-request "${PULL_REQUEST}"
 
-    # With the token of the job, which only reads. The pages a run uploaded are among the artifacts too.
+    # With the token of the job, which only reads.
     - name: Download the data
       id: data
       shell: bash
@@ -112,7 +112,7 @@ runs:
         mv "${work}/data" .claude/deps
         git config user.name "${GIT_USER_NAME}"
         git config user.email "${GIT_USER_EMAIL}"
-        arguments=(--artifacts "${work}/artifacts.json")
+        arguments=()
         if [ -n "${ABOUT}" ]; then arguments+=(--pull-request "${ABOUT}"); fi
         if [ -n "${BASE}" ]; then arguments+=(--base "${BASE}"); fi
         if [ -n "${BRANCH_PREFIX}" ]; then arguments+=(--branch-prefix "${BRANCH_PREFIX}"); fi

@@ -4,21 +4,21 @@
  * plugin that changes anything on GitHub, and it runs no code of the repository or of its
  * dependencies, so it can run in a job of its own that holds the token to write with.
  *
- * Usage: node publish.ts [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>] [--branch-prefix <prefix>] [--artifacts <file>]
+ * Usage: node publish.ts [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>] [--branch-prefix <prefix>]
  *
  * - `--pull-request` names the pull request a `fix` run is about. It is required for a
  *   `fix` run, and a run of the other kind is refused with it.
  * - `--dry-run` builds the commits, which shows that the patches apply, and prints what
- *   would be done. Nothing is pushed and nothing on GitHub is changed.
+ *   would be done. Nothing is pushed and nothing on GitHub is changed. The description of
+ *   each pull request, and its page, are left to read next to the data.
  * - `--no-automerge` keeps every pull request of the run from merging on its own.
  * - `--base` names the base branch, when it is not the default branch of the repository.
  * - `--branch-prefix` names what the branches of this plugin start with, when it cannot be
  *   read from the Renovate configuration of the repository (a preset sets it, for example).
- * - `--artifacts` is a file with the artifacts of the workflow run, as GitHub lists them
- *   (`gh api repos/<owner>/<name>/actions/runs/<run>/artifacts`). A workflow uploads the page
- *   of a pull request as an artifact that carries the name of the file, and the description
- *   of the pull request links to the artifact of that name. Nothing but the numbers of the
- *   run and of the artifact is taken from the file: the address is that of this repository.
+ *
+ * A pull request an `update` run opens or rebuilds gets a page that says what its updates
+ * change, as an artifact of the pull request (GitHub shows it on the Artifacts tab), and its
+ * description links to it. The page is written here, from the template of this plugin.
  *
  * The data may come from a job that ran code of the dependencies it updates, so it is not
  * taken at its word. What it may do is decided from the options of this script, from GitHub
@@ -30,13 +30,14 @@
  * Commits are made without running hooks: they are built in a temporary worktree, where the
  * tools a hook calls are not installed.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { assertWorkflowsKept, onlyUpdates } from './commits.ts';
 import { detailsMarkdown, hasDetails, HISTORY_TITLE, readDetails } from './details.ts';
+import { renderPage } from './page.ts';
 import {
   blockOf,
   BLOCKS,
@@ -59,7 +60,6 @@ import {
   listPullRequests,
   main,
   namedPullRequests,
-  pageName,
   print,
   readRun,
   removeWorktrees,
@@ -75,12 +75,14 @@ import { cut, plainMarkdown, toMarkdown } from './text.ts';
 
 import type { ActionType, Marker, PullRequestData, Run, Update } from './shared.ts';
 
-const USAGE = 'Usage: node publish.ts [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>] [--branch-prefix <prefix>] [--artifacts <file>]';
+const USAGE = 'Usage: node publish.ts [--pull-request <number, URL or branch>] [--dry-run] [--no-automerge] [--base <branch>] [--branch-prefix <prefix>]';
 
 /** How long the description of a pull request may be on GitHub, with room left for what a person adds. */
 const BODY_LIMIT = 60_000;
 /** How many rows the table of a description that would grow too long keeps. */
 const ROWS_KEPT = 50;
+/** The name the page of a pull request has among its artifacts, where people read it. */
+const PAGE_NAME = '更新の詳細';
 
 type PullRequest = {
   /** The id of the node, which the GraphQL API names the pull request by. */
@@ -109,6 +111,8 @@ type Outcome = {
 
 type Context = {
   root: string;
+  /** `owner/name` of the repository, and its address. */
+  repository: { name: string; url: string };
   session: Run;
   dryRun: boolean;
   /** The base branch as it is on the remote now, which may be ahead of where the run began. */
@@ -124,8 +128,6 @@ type Context = {
   about: { pullRequest: PullRequest; marker: Marker } | null;
   /** Whether a pull request of this run may merge on its own at all. */
   automerge: boolean;
-  /** The address of the page of each pull request that has one, by the name of its file. */
-  pages: Map<string, string>;
 };
 
 const PULL_REQUEST_FIELDS = 'id,number,url,state,title,body,labels,headRefName,headRefOid,baseRefName,isCrossRepository,autoMergeRequest';
@@ -433,6 +435,27 @@ const recorded = <T>(context: Context, branch: string, pushed: string, previous:
   }
 };
 
+/**
+ * Publishes the page of a pull request as an artifact of it, and returns the address of the
+ * artifact. Under one name a pull request has one artifact of whoever publishes it, so a
+ * pull request that is rebuilt gets a new version of its page, at the address it had.
+ *
+ * The artifact is tied to no commit. GitHub lists one that is only while that commit is the
+ * head of the pull request, and the page says what the updates change, which stays true
+ * when a fix or a commit of a person follows.
+ */
+const publishPage = (context: Context, number: number, page: string): string => {
+  const artifact: unknown = JSON.parse(gh(
+    ['api', '--method', 'PUT', `repos/${context.repository.name}/pulls/${number}/artifacts/${encodeURIComponent(PAGE_NAME)}`, '--input', '-'],
+    JSON.stringify({ type: 'embedded_html', body: page }),
+  ));
+  if (!isRecord(artifact) || !Number.isSafeInteger(artifact['number'])) {
+    throw new Error('GitHub did not say which number the artifact has.');
+  }
+  // GitHub does not return the address. It is made of the two numbers.
+  return `${context.repository.url}/pull/${number}/artifacts/${String(artifact['number'])}`;
+};
+
 const comment = (number: number, body: string): void => {
   gh(['pr', 'comment', String(number), '--body-file', '-'], body);
 };
@@ -547,15 +570,15 @@ const open = (context: Context, data: PullRequestData): Outcome => {
   };
   // What the updates change, as the readers summarised it: shown as text, and nothing is decided from it.
   const shownData = { ...data, updates };
-  const { summaries } = readSummaries(root, shownData);
-  const page = context.pages.get(pageName(data.name)) ?? null;
+  const { summaries, suggestions } = readSummaries(root, shownData);
   // A fix run reads no release notes. What it rebuilds keeps the summary it has, for the updates it still
   // holds, and what it takes out of a group takes the lines of its dependencies along from there.
   let earlier = '';
   if (context.about !== null && summaries.length === 0) {
     earlier = existing === null ? takenSummary(context.about.pullRequest.body, updates) : keptSummary(existing.body, updates);
   }
-  const body = fittingBody({
+  /** The description, which links to the page of the pull request when it has one. */
+  const bodyWith = (page: string | null): string => fittingBody({
     kind: data.kind,
     updates,
     automerge,
@@ -563,27 +586,73 @@ const open = (context: Context, data: PullRequestData): Outcome => {
     details: data.kind === 'individual' ? historyBlock(BLOCKS.details, HISTORY_TITLE, context, data.name) : '',
     fix: '',
   }, marker, (only) => (earlier === '' ? summaryBlock(shownData, summaries, page, only) : earlier));
+  // The page of a pull request an update run opens or rebuilds. A fix run reads no release notes, and writes none.
+  const hasPage = context.about === null;
+  /**
+   * The page, written here and not taken from the data: whoever prepared the run decides
+   * what a summary says, and never what the page is. It says what this script decided, too:
+   * the updates, the branch, and whether the pull request merges on its own.
+   */
+  const pageOf = (number: number | null): string => renderPage(
+    session,
+    { ...shownData, title, branch, pullRequest: number, unresolved, automerge: { ...data.automerge, wanted: automerge } },
+    { summaries, suggestions, details: readDetails(root, data.name).details },
+    new Date(),
+  );
 
   if (dryRun) {
-    // The description is left to read next to the data, as it would be written.
-    writeFileSync(files.description, body);
+    // The description and the page are left to read next to the data, as they would be written.
+    writeFileSync(files.description, bodyWith(null));
+    let written = false;
+    if (hasPage) {
+      // As when it is published: a page that cannot be written keeps no pull request back.
+      try {
+        writeFileSync(files.page, pageOf(existing?.number ?? null));
+        written = true;
+      } catch (error) {
+        warnings.push(`The page of the pull request could not be written, so it would be opened without one: ${errorMessage(error)}`);
+      }
+    }
     const change = existing === null ? 'create a pull request' : `rebuild #${existing.number}`;
-    return outcome(data, 'done', `Would push ${head} to ${branch} and ${change} titled "${title}"${automerge ? ', merging on its own' : ''}. Its description is in ${files.description}.`, { warnings });
+    return outcome(data, 'done', `Would push ${head} to ${branch} and ${change} titled "${title}"${automerge ? ', merging on its own' : ''}. Its description is in ${files.description}${written ? `, and its page in ${files.page}` : ''}.`, { warnings });
   }
 
   // The branch is only replaced when it still holds what was read above.
   const lease = current === null ? [] : [`--force-with-lease=refs/heads/${branch}:${current}`];
   git(['push', '--quiet', ...lease, 'origin', `${head}:refs/heads/${branch}`], root);
 
+  // A pull request is not kept back for its page: without one, its description carries no link.
+  const publishedPage = (number: number): string | null => {
+    if (!hasPage) {
+      return null;
+    }
+    try {
+      return publishPage(context, number, pageOf(number));
+    } catch (error) {
+      warnings.push(`The page of the pull request could not be published as an artifact of it, so its description links to none. Pull request artifacts are a public preview of github.com. ${errorMessage(error)}`);
+      return null;
+    }
+  };
+
   let pullRequest: PullRequest;
   if (existing === null) {
     const url = recorded(context, branch, head, current, () => {
-      return gh(['pr', 'create', '--head', branch, '--base', session.baseRef, '--title', title, '--body-file', '-'], body);
+      return gh(['pr', 'create', '--head', branch, '--base', session.baseRef, '--title', title, '--body-file', '-'], bodyWith(null));
     });
     pullRequest = ghJson<PullRequest>(['pr', 'view', url, '--json', PULL_REQUEST_FIELDS]);
+    // The page is an artifact of the pull request, so it follows it, and its link follows the page.
+    const page = publishedPage(pullRequest.number);
+    if (page !== null) {
+      try {
+        gh(['pr', 'edit', String(pullRequest.number), '--body-file', '-'], bodyWith(page));
+      } catch (error) {
+        warnings.push(`The page of the pull request is published at ${page}, but its description could not be given the link: ${errorMessage(error)}`);
+      }
+    }
   } else {
     const { number } = existing;
-    recorded(context, branch, head, current, () => gh(['pr', 'edit', String(number), '--title', title, '--body-file', '-'], body));
+    const page = publishedPage(number);
+    recorded(context, branch, head, current, () => gh(['pr', 'edit', String(number), '--title', title, '--body-file', '-'], bodyWith(page)));
     pullRequest = existing;
   }
 
@@ -840,49 +909,6 @@ const reportSplit = (context: Context, pullRequests: PullRequestData[], outcomes
   comment(number, ['次の更新を、個別のPRに移しました。', lines.join('\n'), ...(closed ? [] : ['このPRには、残りの更新が入っています。'])].join('\n\n'));
 };
 
-/**
- * The addresses of the artifacts of a workflow run, by their names, from the file a
- * workflow wrote GitHub's list of them to. The list comes in one page or in several.
- *
- * An address is written into descriptions as the place to read about the updates, so it is
- * not taken from the file: it is made here, for this repository, from the two numbers.
- */
-const pagesOf = (file: string | undefined, repositoryUrl: string): Map<string, string> => {
-  const pages = new Map<string, string>();
-  if (file === undefined || file === '') {
-    return pages;
-  }
-  if (!existsSync(file)) {
-    process.stderr.write(`There is no file ${file}, so no pull request links to a page of its updates.\n`);
-    return pages;
-  }
-  let listed: unknown;
-  try {
-    listed = JSON.parse(readFileSync(file, 'utf8'));
-  } catch {
-    throw new Error(`--artifacts takes the artifacts of the workflow run as GitHub lists them, and ${file} is not JSON.`);
-  }
-  const isNumber = (value: unknown): value is number => Number.isSafeInteger(value) && 0 < (value as number);
-  const newest = new Map<string, number>();
-  for (const part of Array.isArray(listed) ? listed : [listed]) {
-    if (!isRecord(part) || !Array.isArray(part['artifacts'])) {
-      throw new Error(`--artifacts takes the artifacts of the workflow run as GitHub lists them, and ${file} holds no list under "artifacts".`);
-    }
-    for (const artifact of part['artifacts']) {
-      const workflowRun = isRecord(artifact) ? artifact['workflow_run'] : null;
-      if (!isRecord(artifact) || typeof artifact['name'] !== 'string' || !isNumber(artifact['id']) || !isRecord(workflowRun) || !isNumber(workflowRun['id'])) {
-        throw new Error(`--artifacts takes the artifacts of the workflow run as GitHub lists them, and an entry of ${file} lacks its name, its id or the id of its run.`);
-      }
-      // Of two with one name, the later one: a job that ran again uploaded its page again.
-      if (artifact['expired'] !== true && (newest.get(artifact['name']) ?? 0) < artifact['id']) {
-        newest.set(artifact['name'], artifact['id']);
-        pages.set(artifact['name'], `${repositoryUrl}/actions/runs/${workflowRun['id']}/artifacts/${artifact['id']}`);
-      }
-    }
-  }
-  return pages;
-};
-
 process.exitCode = await main(() => {
   const { values, positionals } = parseArgs({
     options: {
@@ -891,7 +917,6 @@ process.exitCode = await main(() => {
       'base': { type: 'string' },
       'branch-prefix': { type: 'string' },
       'pull-request': { type: 'string' },
-      'artifacts': { type: 'string' },
     },
     allowPositionals: true,
   });
@@ -905,7 +930,6 @@ process.exitCode = await main(() => {
   if (repository.name !== session.repository) {
     throw new Error(`The data in ${dataDirectory(root)} is of ${String(session.repository)}, but this directory is a clone of ${repository.name}.`);
   }
-  const pages = pagesOf(values.artifacts, repository.url);
   if (run('git', ['config', 'user.name'], { cwd: root }).stdout.trim() === '' || run('git', ['config', 'user.email'], { cwd: root }).stdout.trim() === '') {
     throw new Error('git has no user.name or user.email to commit with. Set both, for example to the identity of the GitHub App that pushes.');
   }
@@ -960,6 +984,7 @@ process.exitCode = await main(() => {
   }
   const context: Context = {
     root,
+    repository: { name: repository.name, url: repository.url },
     session,
     dryRun,
     baseHead,
@@ -967,7 +992,6 @@ process.exitCode = await main(() => {
     prefix: values['branch-prefix'] ?? configuredPrefix(root, session.baseSha),
     automerge: !values['no-automerge'],
     about,
-    pages,
   };
 
   const pullRequests = listPullRequests(root);

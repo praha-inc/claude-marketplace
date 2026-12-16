@@ -247,7 +247,8 @@ export const summaryBlock = (data: PullRequestData, summaries: Summary[], page: 
   return [
     BLOCKS.summary[0],
     '### 変更の内容',
-    ...(page === null ? [] : [`**[各更新の詳細を開く](${page})**: バージョンの間で何が変わったか、このリポジトリのどこに関係するかを載せています。ページは、ワークフローの実行のアーティファクトが残っている間だけ開けます。`]),
+    // The Artifacts tab is a preview a reader turns on for their account. Without it, GitHub leads the link back to the pull request, without a word.
+    ...(page === null ? [] : [`**[各更新の詳細を開く](${page})**: バージョンの間で何が変わったか、このリポジトリのどこに関係するかを載せています。このPRのArtifactsタブにあるページです。開けないときは、GitHubのFeature previewで「Pull Request Artifacts」を有効にしてください。`]),
     ...(lines.length === 0 ? [] : [lines.join('\n')]),
     ...(left === 0 ? [] : [`説明が長くなるため、残り${left}件の依存関係はここでは省いています${page === null ? '' : '（ページには載っています）'}。`]),
     '<sub>Claudeが各依存関係のリリースノートから要約したもので、誰も確認していません。内容に頼る前に、ノートを読んでください。</sub>',

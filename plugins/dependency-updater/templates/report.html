@@ -5,6 +5,10 @@
   described the same way. The design is assets/report.css, which page.ts puts in for
   {{styles}}. The page loads nothing and runs nothing: keep it so.
 
+  publish.ts publishes it as an artifact of the pull request, and GitHub shows it inside the
+  page of the pull request. So a link that leaves the page opens a tab of its own: inside a
+  frame, it would otherwise try to load the other site there.
+
   {{name}}                                   A value. page.ts escapes it, except where it wrote the
                                              HTML itself: the styles, and the text of a summary, in
                                              which code stands in <code>.
@@ -125,7 +129,7 @@
             </ul>
           </div>
           <!-- end if changes -->
-          <p class="files">{{types}} · {{files}}<!-- if sourceUrl --> · <a href="{{sourceUrl}}" rel="noopener noreferrer">ソース</a><!-- end if sourceUrl --><!-- if notesUrl --> · <a href="{{notesUrl}}" rel="noopener noreferrer">{{notesLabel}}</a><!-- end if notesUrl --></p>
+          <p class="files">{{types}} · {{files}}<!-- if sourceUrl --> · <a href="{{sourceUrl}}" target="_blank" rel="noopener noreferrer">ソース</a><!-- end if sourceUrl --><!-- if notesUrl --> · <a href="{{notesUrl}}" target="_blank" rel="noopener noreferrer">{{notesLabel}}</a><!-- end if notesUrl --></p>
         </div>
       </details>
       <!-- end each dependencies -->

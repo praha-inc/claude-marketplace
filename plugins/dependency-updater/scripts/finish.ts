@@ -6,10 +6,9 @@
  *
  * For a pull request that is opened, rebuilt or given a fix, it refuses a worktree with
  * changes that are not committed, checks what the readers and the fixer wrote (the
- * summaries, and the history in `details.json`), writes the commits out as patches, and, in
- * an `update` run, writes the page of the pull request. For a comment or a rerun it checks
- * the history, which is what the comment says. It then records whether the pull request is
- * asked to merge on its own, and the directory is `ready`.
+ * summaries, and the history in `details.json`), and writes the commits out as patches. For
+ * a comment or a rerun it checks the history, which is what the comment says. It then
+ * records whether the pull request is asked to merge on its own, and the directory is `ready`.
  *
  * What is wrong is printed for whoever wrote it to correct, and the command is run again.
  * `--abandon` gives the directory up instead and says why: it is not published, and the
@@ -19,7 +18,6 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 
 import { readDetails } from './details.ts';
-import { renderPage } from './page.ts';
 import { changedFiles, checkoutRoot, filesOf, git, gitRaw, listPullRequests, main, print, readPullRequest, readRun, removeWorktree, writePullRequest } from './shared.ts';
 import { readSummaries } from './summaries.ts';
 import { cut } from './text.ts';
@@ -123,7 +121,6 @@ const finish = (root: string, session: Run, data: PullRequestData): number => {
   if (data.status === 'abandoned') {
     throw new Error(`The pull request directory "${data.name}" was abandoned: ${data.note ?? 'no reason was given'}.`);
   }
-  const files = filesOf(root, data.name);
   const problems: string[] = [];
   const warnings: string[] = [];
   const changesCode = data.action === 'open' || data.action === 'push';
@@ -138,7 +135,7 @@ const finish = (root: string, session: Run, data: PullRequestData): number => {
       warnings.push(`No summary for: ${summaries.missing.join(', ')}. The pull request says of them that their release notes were not read.`);
     }
   }
-  const { details, problems: detailsProblems } = readDetails(root, data.name, requiredParts(data));
+  const { problems: detailsProblems } = readDetails(root, data.name, requiredParts(data));
   if (data.kind === 'individual' || !changesCode) {
     problems.push(...detailsProblems);
   }
@@ -150,18 +147,12 @@ const finish = (root: string, session: Run, data: PullRequestData): number => {
   // Only what holds nothing but its updates is asked to merge on its own, and publish.ts checks that against the commit.
   data.automerge.wanted = data.action === 'open' && data.automerge.configured && data.commits.fix === null && !data.unresolved && data.reason !== 'decision';
   data.status = 'ready';
-  // The page of a pull request an update run opens or rebuilds. A fix run writes none.
-  const hasPage = session.kind === 'update' && data.action === 'open';
-  if (hasPage) {
-    writeFileSync(files.page, renderPage(session, data, { summaries: summaries.summaries, suggestions: summaries.suggestions, details }, new Date()));
-  }
   writePullRequest(root, data);
   print({
     ready: data.name,
     action: data.action,
     kind: data.kind,
     ...(changesCode ? { fix: data.commits.fix !== null, automergeWanted: data.automerge.wanted } : {}),
-    ...(hasPage ? { page: files.page } : {}),
     ...(0 < summaries.suggestions.length ? { suggestions: summaries.suggestions.length } : {}),
     ...(warnings.length === 0 ? {} : { warnings }),
     remaining: remaining(root),

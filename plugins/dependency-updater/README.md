@@ -48,7 +48,7 @@ node <plugin>/scripts/publish.ts --dry-run
 node <plugin>/scripts/publish.ts
 ```
 
-`--dry-run` builds the commits and writes the description of each pull request next to the data, without changing anything. Run by hand, the pull requests are opened by your own account, and carry no link to a page.
+`--dry-run` builds the commits and writes the description of each pull request, and its page, next to the data, without changing anything. Run by hand, the pull requests are opened by your own account, and so are their pages published.
 
 ### What decides the groups
 
@@ -114,7 +114,7 @@ Create a GitHub App with these repository permissions, install it on the reposit
 | Permission | Access | For |
 |------------|--------|-----|
 | Contents | Read and write | pushing the branches |
-| Pull requests | Read and write | opening, updating and closing the pull requests, and commenting |
+| Pull requests | Read and write | opening, updating and closing the pull requests, commenting, and publishing their pages |
 | Workflows | Read and write | updating actions in workflow files |
 | Actions | Read and write | running failed jobs again |
 
@@ -132,9 +132,8 @@ The steps that belong to the plugin are actions in its directory, so a workflow 
 | Action | What it does |
 |--------|--------------|
 | `actions/update` | Gets the job ready for the `update` skill, and gives the step that runs Claude its prompt and its arguments. |
-| `actions/pages` | Lists the pull requests of the run that have a page, for the job that uploads the pages. |
 | `actions/fix` | Reads from the event which pull request the run is about, decides whether there is anything to do, and gives the step that runs Claude its prompt and its arguments. |
-| `actions/publish` | Downloads the data, creates a token of your GitHub App, and publishes with it. |
+| `actions/publish` | Downloads the data, creates a token of your GitHub App, and publishes with it: the branches, the pull requests and their pages. |
 
 - They are used from this repository, as `praha-inc/claude-marketplace/plugins/dependency-updater/actions/<name>@<ref>`. There are no releases of their own to follow: `@main` is the plugin as it is now, and a commit you have read in its place keeps it there. Use the same `ref` for every action of a workflow, so that Claude and the publish job run the same scripts.
 - **They use no action of anyone else.** Each is a few steps that run the scripts of this plugin with `node`, `git` and `gh`. The steps that need an action of someone else stay in your workflow, where you choose their versions: the checkout, the setup of your project, the step that runs Claude, and the upload of the data.
@@ -164,8 +163,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    outputs:
-      pages: ${{ steps.pages.outputs.names }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -197,11 +194,6 @@ jobs:
           prompt: ${{ steps.deps.outputs.prompt }}
           claude_args: ${{ steps.deps.outputs.claude-args }}
 
-      # Which pull requests of the run have a page that says what their updates change.
-      - name: List the pages
-        id: pages
-        uses: praha-inc/claude-marketplace/plugins/dependency-updater/actions/pages@main
-
       - name: Upload the data
         uses: actions/upload-artifact@v4
         with:
@@ -209,41 +201,13 @@ jobs:
           path: .claude/deps
           include-hidden-files: true
 
-  # A job for each page: an artifact that opens in the browser holds a single file.
-  page:
-    name: Page
-    needs: prepare
-    if: ${{ needs.prepare.outputs.pages != '' && needs.prepare.outputs.pages != '[]' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        name: ${{ fromJSON(needs.prepare.outputs.pages) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Download the data
-        uses: actions/download-artifact@v4
-        with:
-          name: dependency-updater
-          path: data
-
-      - name: Upload the page
-        uses: actions/upload-artifact@v7
-        with:
-          path: data/${{ matrix.name }}/dependency-updates-${{ matrix.name }}.html
-          archive: false
-          overwrite: true
-
   publish:
     name: Publish
-    needs: [prepare, page]
-    # Also when no page was written, or when uploading one failed: the pull requests are then opened without a link.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      # To download the data, and to list the artifacts of the run, which the pages are.
+      # To download the data.
       actions: read
     steps:
       - name: Publish
@@ -263,8 +227,7 @@ jobs:
 - The checkout fetches the whole history, because the commits are built on the commit the run began on. `actions/update` refuses a checkout that holds less.
 - If your scripts read a file that git ignores, such as an `.env` that a step of the job writes, name it in the environment variable `DEPENDENCY_UPDATER_COPY` of the step that runs Claude, as a path from the root of the repository, one on a line. The scripts run in git worktrees, which only hold what is committed, and each worktree gets a copy of the file. The code of the updated dependencies runs next to the copy and can read it, so do not name a file that holds a secret.
 - If your scripts read a submodule, check it out in the prepare job. A worktree gets the submodules the checkout has, cloned from the checkout.
-- The `page` jobs upload the pages of [What an update changes](#what-an-update-changes): one for each pull request. `archive: false` is what lets a link open a page in the browser instead of downloading an archive. It needs `actions/upload-artifact` v7 or later, takes one file, and names the artifact after it, which is why each page has a job of its own. The job checks nothing out and has no permissions. `actions/publish` then lists the artifacts of the run, and each pull request links to the artifact that carries the name of its page. Leave the `page` job and the step that lists the pages out, and set `needs` of the publish job back to `prepare`, and the pull requests carry their one line for each update and no link.
-- The publish job runs when a page could not be uploaded, too: a pull request is not kept back for its page.
+- `actions/publish` also publishes the pages of [What an update changes](#what-an-update-changes), one for each pull request, as an [artifact of the pull request](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/adding-artifacts-to-a-pull-request). No job and no step of the workflow is needed for them. A pull request is not kept back for its page: when GitHub does not take one, the pull request carries its one line for each update and no link, and the job says so in its output.
 - The publish job checks nothing out. `actions/publish` clones the repository itself, with the token of the App, so that nothing a step left in the workspace has a part in what is pushed.
 - For another base branch than the default one, give `base` to `actions/update` and to `actions/publish`.
 
@@ -450,7 +413,9 @@ Each pull request says, for every dependency, what the update means for your rep
 | リリースノートを読んでいない | There were no notes to read. |
 | 破壊的変更なし | The notes name no such change. |
 
-The description links to a page with the rest: the places in your repository, the changes by version, the suggestions, and links to the notes. The page is an artifact of the workflow run, so it opens for anyone who can read the repository and is signed in, for as long as the artifacts of the run are kept (90 days by default). It holds no script and loads nothing.
+The description links to a page with the rest: the places in your repository, the changes by version, the suggestions, and links to the notes. The page is an artifact of the pull request, named `更新の詳細`, which GitHub shows on the **Artifacts** tab of the pull request. It stays with the pull request, and a pull request that is rebuilt gets a new version of it at the same address. It holds no script and loads nothing.
+
+Pull request artifacts are a public preview of github.com. Whoever reads a page has to turn on **Pull Request Artifacts** under **Feature preview** in the menu of their account first: without it there is no Artifacts tab, and the link leads to the pull request itself.
 
 The summaries are written by Claude from the release notes, and nobody checks them. They are shown as text, and nothing is decided from them. Release notes are read from github.com only, from the repository Renovate names as the source: the releases, or the changelog at its root.
 
@@ -501,14 +466,14 @@ The token that can write exists in the publish job only, and that job runs no co
 - A branch has to be under the `branchPrefix` of your Renovate configuration, and is only replaced when this plugin pushed what is on it.
 - Whether a pull request merges on its own is read from its commit.
 - Which pull request a fix is about is what the event says that started the workflow: `actions/publish` reads it there. Data of a fix can act on that pull request, and open individual pull requests for updates that pull request holds on GitHub, and nothing else.
-- The address of a page is built from the numbers of the run and of the artifact, for this repository.
+- A page is written by the publish job, from the template of this plugin. The data gives the words it shows, each as text, and never its HTML.
 - A run is refused when the files under `.github/` of the base branch changed since it began.
 
 So a dependency that was released with harmful code cannot take the token, push to a branch of its choice, change a workflow, or have a change to your code merged unread.
 
 What it can do, and what you should know before you turn this on:
 
-- **It can write what the prepare job prepares.** The fix of an individual pull request, the words of a description or a comment, the page, which pull request is closed. A pull request with a fix does not merge on its own, so that stops at your review.
+- **It can write what the prepare job prepares.** The fix of an individual pull request, the words of a description, of a comment or of a page, which pull request is closed. A pull request with a fix does not merge on its own, so that stops at your review.
 - **It can have an update of versions merged that your configuration did not allow to merge on its own.** Whether merging is wanted, and which updates a pull request holds, is the word of the data. What can change that way is versions and lock files.
 - **A release with harmful code can reach your default branch in a group that merges on its own.** That is the same as with Renovate alone.
 - The content of a lock file is not read.
@@ -526,7 +491,7 @@ What helps: `minimumReleaseAge` in your Renovate configuration, which keeps a re
 - The grouping, titles, labels and auto-merge setting are read from messages Renovate logs, which it does not promise to keep. The plugin runs the latest version of Renovate. When a new version changes those messages, the plugin fails instead of deciding there is nothing to update. Set `DEPENDENCY_UPDATER_RENOVATE_VERSION` to a version to keep to one that is known to work.
 - Every run installs the dependencies and runs your scripts once for each group, one after the other by default. That takes time and disk space where there are many groups.
 - A group that is rebuilt is investigated again. The summaries of the run before are not kept.
-- What a fix changed later is in the description and in a comment of the pull request. The page stays as it was when the pull request was opened.
+- What a fix changed later is in the description and in a comment of the pull request. The page stays as it was when the pull request was opened or last rebuilt by an update run.
 - The branches start with the `branchPrefix` of your Renovate configuration, `renovate/` by default. When a preset sets it, where the publish script cannot read it, pass `--branch-prefix` to `publish.ts`, or `branch-prefix` to `actions/publish`.
 - Commits are made without running git hooks, because they are built in a temporary worktree where the tools a hook calls are not installed.
 - All work happens in git worktrees under `.claude/worktrees/`. Your working tree and your current branch are not touched.
@@ -534,6 +499,8 @@ What helps: `minimumReleaseAge` in your Renovate configuration, which keeps a re
 ### Coming from the version before
 
 Pull requests the earlier version of this plugin opened are not recognised by this one, and they keep the names of their branches taken. Merge them, or close them and delete their branches, before the first run.
+
+A workflow that uploaded the pages as artifacts of its run no longer has to: `actions/publish` publishes them. Remove its `page` job, the step that used `actions/pages`, which is gone, and the `pages` output of the prepare job, and set `needs` of the publish job back to `prepare`.
 
 ## Disabling
 

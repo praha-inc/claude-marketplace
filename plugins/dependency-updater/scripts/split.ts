@@ -18,7 +18,7 @@
  * runs check.ts. A group with no update left is not opened. When it has a pull request,
  * that one is closed.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -191,7 +191,9 @@ process.exitCode = await main(() => {
     const file = path.join('notes', `${group.name}-${path.basename(entry.file)}`);
     mkdirSync(files.notes, { recursive: true });
     if (existsSync(path.join(groupFiles.directory, entry.file))) {
-      renameSync(path.join(groupFiles.directory, entry.file), path.join(files.directory, file));
+      // A file that a dependency which stays in the group shares is left there for it.
+      const shared = group.notes.some((other) => other.file === entry.file && !wanted.has(other.depName));
+      (shared ? copyFileSync : renameSync)(path.join(groupFiles.directory, entry.file), path.join(files.directory, file));
     }
     return { ...entry, file };
   });

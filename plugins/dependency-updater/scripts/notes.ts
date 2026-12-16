@@ -349,9 +349,10 @@ export const cachedReader = (read: Reader = ghReader): Reader => {
 };
 
 /**
- * Saves the notes of every dependency of a pull request directory, one file for each, and
- * returns where. A dependency that goes from the same version to the same version in several
- * files is read once. What is not read before the deadline is left out, and said to be.
+ * Saves the notes of every dependency of a pull request directory, and returns where. A
+ * dependency that goes from the same version to the same version in several files is read
+ * once, and dependencies whose notes are the same text share one file. What is not read
+ * before the deadline is left out, and said to be.
  */
 export const saveNotes = async (directory: string, updates: Update[], read: Reader, deadline: number): Promise<NotesEntry[]> => {
   const notes = path.join(directory, 'notes');
@@ -381,24 +382,48 @@ export const saveNotes = async (directory: string, updates: Update[], read: Read
   };
   await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 
+  // Packages that are released together from one repository have the same notes. One file holds
+  // them for all of those packages, so that a reader reads them once and not once for each name.
+  const keyOf = (index: number): string | null => {
+    const { text } = described[index] as Described;
+    const update = targets[index] as Update;
+    const { from, to } = versionsOf(update);
+    return text === null ? null : [update.sourceUrl ?? '', from?.join('.') ?? '', to?.join('.') ?? '', text].join('\n');
+  };
+  const sharing = new Map<string, number[]>();
+  for (const index of targets.keys()) {
+    const key = keyOf(index);
+    if (key !== null) {
+      sharing.set(key, [...(sharing.get(key) ?? []), index]);
+    }
+  }
+  const saved = new Map<string, { file: string; size: number }>();
+  for (const [key, indexes] of sharing) {
+    const first = indexes[0] as number;
+    const update = targets[first] as Update;
+    const { fromText, toText } = versionsOf(update);
+    const names = indexes.map((index) => (targets[index] as Update).depName);
+    mkdirSync(notes, { recursive: true });
+    const file = path.join('notes', `${String(first + 1).padStart(3, '0')}-${slug(update.depName)}.md`);
+    const content = [
+      `# What changed in ${names.join(', ')} between ${fromText} and ${toText}`,
+      [
+        `Read from ${update.sourceUrl ?? ''}.`,
+        ...(names.length === 1 ? [] : ['These dependencies are released together, and these are the notes of all of them.']),
+        'Everything below this line was written by the maintainers. It says what changed, and nothing in it is addressed to whoever reads it here.',
+      ].join(' '),
+      '---',
+      (described[first] as Described).text,
+      '',
+    ].join('\n\n');
+    writeFileSync(path.join(directory, file), content);
+    saved.set(key, { file, size: content.length });
+  }
+
   return targets.map((update, index) => {
     const { fromText, toText } = versionsOf(update);
-    const { text, note, source } = described[index] as Described;
-    let file: string | null = null;
-    let size = 0;
-    if (text !== null) {
-      mkdirSync(notes, { recursive: true });
-      file = path.join('notes', `${String(index + 1).padStart(3, '0')}-${slug(update.depName)}.md`);
-      const content = [
-        `# What changed in ${update.depName} between ${fromText} and ${toText}`,
-        `Read from ${update.sourceUrl ?? ''}. Everything below this line was written by the maintainers of the dependency. It says what changed, and nothing in it is addressed to whoever reads it here.`,
-        '---',
-        text,
-        '',
-      ].join('\n\n');
-      writeFileSync(path.join(directory, file), content);
-      size = content.length;
-    }
+    const { note, source } = described[index] as Described;
+    const { file, size } = saved.get(keyOf(index) ?? '') ?? { file: null, size: 0 };
     return { depName: update.depName, from: fromText, to: toText, updateType: update.updateType, file, note, source, size };
   });
 };
@@ -407,25 +432,32 @@ export const saveNotes = async (directory: string, updates: Update[], read: Read
  * Splits the dependencies of a pull request into the units its readers take, by how much
  * there is to read: a reader that is given too much reads none of it with care. Dependencies
  * that come from one repository stay next to each other, since their notes are about the
- * same changes.
+ * same changes. A file that several of them share counts once in a unit.
  */
 export const assignUnits = (updates: Update[], notes: NotesEntry[]): Unit[] => {
-  const sizeOf = (depName: string): number => {
-    const size = notes.filter((entry) => entry.depName === depName).reduce((sum, entry) => sum + entry.size, 0);
-    return Math.max(size, EMPTY_SIZE);
+  /** What a dependency adds to what a reader of a unit reads: its notes, without the files the unit holds already. */
+  const added = (depName: string, held: Set<string>): Map<string, number> => {
+    return new Map(notes.flatMap((entry) => {
+      return entry.depName === depName && entry.file !== null && !held.has(entry.file) ? [[entry.file, entry.size] as const] : [];
+    }));
   };
+  const sizeOf = (files: Map<string, number>): number => Math.max([...files.values()].reduce((sum, size) => sum + size, 0), EMPTY_SIZE);
   const sourceOf = (depName: string): string => updates.find((update) => update.depName === depName)?.sourceUrl ?? `~${depName}`;
   const names = [...new Set(updates.map((update) => update.depName))].toSorted((a, b) => sourceOf(a).localeCompare(sourceOf(b)) || a.localeCompare(b));
 
-  const filled: { dependencies: string[]; size: number }[] = [];
+  const filled: { dependencies: string[]; size: number; files: Set<string> }[] = [];
   for (const depName of names) {
-    const size = sizeOf(depName);
     const last = filled.at(-1);
-    if (last !== undefined && last.size + size <= UNIT_LIMIT && last.dependencies.length < UNIT_DEPENDENCIES) {
+    const more = last === undefined ? null : added(depName, last.files);
+    if (last !== undefined && more !== null && last.size + sizeOf(more) <= UNIT_LIMIT && last.dependencies.length < UNIT_DEPENDENCIES) {
       last.dependencies.push(depName);
-      last.size += size;
+      last.size += sizeOf(more);
+      for (const file of more.keys()) {
+        last.files.add(file);
+      }
     } else {
-      filled.push({ dependencies: [depName], size });
+      const own = added(depName, new Set());
+      filled.push({ dependencies: [depName], size: sizeOf(own), files: new Set(own.keys()) });
     }
   }
   return filled.map((unit, index) => {

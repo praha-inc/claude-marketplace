@@ -6,7 +6,7 @@
  * Usage: node split.ts <group> --reason <reason> --dependency <name> [--dependency <name>]... [--into <individual>]
  *
  * - `--reason` is why the dependencies leave their group: failed, implicit, breaking,
- *   deprecated, decision or requested.
+ *   deprecated, improvement, decision or requested.
  * - `--dependency` names a dependency of the group, as its updates name it. Dependencies
  *   that are named together go into one pull request, named for the first.
  * - `--into` adds the dependencies to an individual pull request directory that was made in
@@ -139,6 +139,11 @@ process.exitCode = await main(() => {
     if (!group.updates.some((update) => update.depName === name)) {
       throw new Error(`The group has no update of "${name}". Its dependencies: ${[...new Set(group.updates.map((update) => update.depName))].join(', ')}.`);
     }
+  }
+  // A person closed the pull request of this rewrite. What decides that is on GitHub, and not what a reader found again.
+  const refused = values.reason === 'improvement' ? names.filter((name) => group.turnedDown.includes(name)) : [];
+  if (0 < refused.length) {
+    throw new Error(`An improvement for ${refused.join(', ')} was turned down before, by closing its pull request, so ${1 < refused.length ? 'they stay' : 'it stays'} in the group. Record it as a suggestion in the summary file instead, and take out nothing for it.`);
   }
   const moved = group.updates.filter((update) => wanted.has(update.depName));
   const [first] = moved as [Update, ...Update[]];

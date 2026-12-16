@@ -34,7 +34,9 @@ const requiredParts = (data: PullRequestData): DetailsKey[] => {
       if (data.kind === 'group') {
         return [];
       }
-      return ['reason', ...(data.commits.fix === null ? [] : ['changed' as const]), ...(data.unresolved || data.reason === 'decision' ? ['left' as const] : [])];
+      // An improvement that holds no rewrite says why it was not made.
+      const waits = data.unresolved || data.reason === 'decision' || (data.reason === 'improvement' && data.commits.fix === null);
+      return ['reason', ...(data.commits.fix === null ? [] : ['changed' as const]), ...(waits ? ['left' as const] : [])];
     }
     case 'push': {
       return ['changed', ...(data.unresolved ? ['left' as const] : [])];

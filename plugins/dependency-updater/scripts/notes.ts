@@ -20,6 +20,12 @@ import type { NotesEntry, NotesSource, PullRequestData, Unit, Update } from './s
 /** How much is kept of the notes of one release, and of one dependency, in characters. */
 const RELEASE_LIMIT = 12_000;
 const DEPENDENCY_LIMIT = 48_000;
+/**
+ * The share of the limit of a dependency that the first releases of the major versions an
+ * update passes may take between them. They say what breaks and what is new, often as one
+ * line for each change, and a list that is cut says nothing of what comes after the cut.
+ */
+const MAJOR_SHARE = 0.75;
 /** How many pages of a hundred releases are read to find the ones between two versions. */
 const PAGE_LIMIT = 3;
 /** How many dependencies are read at the same time. */
@@ -114,6 +120,26 @@ export const releasesBetween = (releases: Release[], depName: string, from: numb
 };
 
 /**
+ * The notes of a release without what a reader who asks nothing of the network has no use
+ * for: where a link leads, and who is thanked. `[#12](https://…/pull/12), thanks @someone!`
+ * says `#12` here. Lists of changes are written that way, and are half as long without it.
+ */
+export const compactNotes = (text: string): string => {
+  return text
+    // An image shows nothing here.
+    .replaceAll(/!\[[^\]\n]*\]\(\s*https?:\/\/[^)\s]*\s*\)/g, '')
+    // A link keeps its text.
+    .replaceAll(/\[([^\]\n]*)\]\(\s*https?:\/\/[^)\s]*\s*\)/g, '$1')
+    // The address of a pull request or an issue on GitHub is its number, and that of a commit its first characters.
+    .replaceAll(/https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull|issues)\/(\d+)(?![\w/])/g, '#$1')
+    .replaceAll(/https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/commit\/([0-9a-f]{7})[0-9a-f]*/g, '$1')
+    // Who made a change, as the notes GitHub generates and the common tools write it.
+    .replaceAll(/ by @[\w-]+(?:\[bot\])?(?:(?:,| and|, and) @[\w-]+(?:\[bot\])?)* in (?=#\d)/g, ' in ')
+    .replaceAll(/,? thanks,? @[\w-]+(?:\[bot\])?(?:(?:,| and|, and) @[\w-]+(?:\[bot\])?)*!?/gi, '')
+    .replaceAll(/[ \t]+$/gm, '');
+};
+
+/**
  * How much a release is likely to say about what breaks: the first release of a major
  * version most, then the first of a minor one. Decides which notes are kept when not all fit.
  */
@@ -127,6 +153,12 @@ const weight = (release: Release): number => {
 
 /** The notes of the releases as one text, within the limit, and which releases it leaves out. */
 export const renderReleases = (releases: Release[], limit = DEPENDENCY_LIMIT): { text: string; omitted: string[] } => {
+  const bodies = new Map(releases.map((release) => [release, compactNotes(release.body ?? '').trim()]));
+  const bodyOf = (release: Release): string => bodies.get(release) ?? '';
+  // The first release of a major version may be longer than the others, and several of them share what that takes.
+  const majors = releases.filter((release) => weight(release) === 2).length;
+  const majorLimit = Math.max(RELEASE_LIMIT, Math.floor((limit * MAJOR_SHARE) / Math.max(majors, 1)));
+  const limitOf = (release: Release): number => (weight(release) === 2 ? majorLimit : RELEASE_LIMIT);
   // The most telling first, and among those the newest, until the limit is reached.
   const ranked = releases
     .map((release, index) => ({ release, index }))
@@ -134,15 +166,15 @@ export const renderReleases = (releases: Release[], limit = DEPENDENCY_LIMIT): {
   const kept = new Set<Release>();
   let size = 0;
   for (const { release } of ranked) {
-    const length = Math.min((release.body ?? '').length, RELEASE_LIMIT);
+    const length = Math.min(bodyOf(release).length, limitOf(release));
     if (kept.size === 0 || size + length <= limit) {
       kept.add(release);
       size += length;
     }
   }
   const sections = releases.filter((release) => kept.has(release)).map((release) => {
-    const body = (release.body ?? '').trim();
-    const cut = RELEASE_LIMIT < body.length ? `${body.slice(0, RELEASE_LIMIT)}\n\n[The rest of these notes is cut off here.]` : body;
+    const body = bodyOf(release);
+    const cut = limitOf(release) < body.length ? `${body.slice(0, limitOf(release))}\n\n[The rest of these notes is cut off here.]` : body;
     return `## Release notes of ${release.tag_name}\n\n${release.html_url}\n\n${cut}`;
   });
   return { text: sections.join('\n\n'), omitted: releases.filter((release) => !kept.has(release)).map((release) => release.tag_name) };
@@ -419,6 +451,8 @@ export const writeUnits = (root: string, data: PullRequestData, baseWorktree: st
       worktree: baseWorktree,
       summaryFile: path.join(files.directory, unit.summaryFile),
       dependencies: unit.dependencies,
+      // What a person turned down before, so that the reader records it and takes nothing out for it.
+      turnedDown: data.turnedDown.filter((depName) => own.has(depName)),
       updates: data.updates.filter((update) => own.has(update.depName)),
       notes: data.notes.filter((entry) => own.has(entry.depName)).map((entry) => ({
         depName: entry.depName,

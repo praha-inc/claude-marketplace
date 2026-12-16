@@ -111,6 +111,8 @@ const describe = (root: string, data: PullRequestData): Record<string, unknown> 
         }
       : {}),
     ...(data.reason === null ? {} : { reason: data.reason }),
+    // What a person closed the pull request of: these stay in the group, whatever their notes add.
+    ...(data.turnedDown.length === 0 ? {} : { turnedDown: data.turnedDown }),
     ...(data.unresolved ? { unresolved: true } : {}),
     ...(data.commits.update === null ? {} : { updateCommit: data.commits.update }),
     ...(data.commits.fix === null ? {} : { fixCommit: data.commits.fix }),

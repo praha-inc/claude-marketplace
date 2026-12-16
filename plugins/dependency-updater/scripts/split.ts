@@ -140,6 +140,11 @@ process.exitCode = await main(() => {
       throw new Error(`The group has no update of "${name}". Its dependencies: ${[...new Set(group.updates.map((update) => update.depName))].join(', ')}.`);
     }
   }
+  // A person closed the pull request of this rewrite. What decides that is on GitHub, and not what a reader found again.
+  const refused = values.reason === 'improvement' ? names.filter((name) => group.turnedDown.includes(name)) : [];
+  if (0 < refused.length) {
+    throw new Error(`An improvement for ${refused.join(', ')} was turned down before, by closing its pull request, so ${1 < refused.length ? 'they stay' : 'it stays'} in the group. Record it as a suggestion in the summary file instead, and take out nothing for it.`);
+  }
   const moved = group.updates.filter((update) => wanted.has(update.depName));
   const [first] = moved as [Update, ...Update[]];
 

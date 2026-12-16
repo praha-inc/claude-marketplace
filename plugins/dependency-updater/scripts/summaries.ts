@@ -22,11 +22,11 @@ export type Summary = {
   headline: string;
   /** What changed between the two versions, the changes that break code first. */
   changes: string[];
-  /** For `affected`: where the repository uses what changed, and what has to change there. */
+  /** For `affected`, and for a dependency that leaves its group for an improvement: where the repository uses what changed, and what has to change there or what it becomes. */
   places: string[];
 };
 
-/** An API a dependency added that would improve code the repository has. Shown on the page, and acted on by nobody. */
+/** Something a dependency added that the repository may want, and that nothing is rewritten for. Shown on the page, and acted on by nobody. */
 export type Suggestion = {
   depName: string;
   text: string;

@@ -99,7 +99,7 @@ That an update is a major one is no reason. Neither is a breaking change in some
 - The place holds, today, the code that would be rewritten. Something the repository could start to use is a suggestion.
 - The notes show that the maintainers released it as stable, and not as an experiment, a preview or behind a flag.
 - The rewrite says the same thing as the code does now. What changes behaviour is for a person to ask for.
-- The dependency is not in `turnedDown` of its group: a person closed the pull request of this rewrite before.
+- The dependency is not in `turnedDown` of its group: a person closed the pull request of this rewrite before, and `split.ts` refuses it.
 
 What is dropped stays a suggestion: add it to the `suggestions` of the summary file of its reader when it is not there, as `{ "depName": "…", "text": "…" }`, one sentence of 300 characters at most. A dependency that leaves for another reason too leaves for that one, and its improvement goes into the same pull request: write it into the plan as a part of its own (step 6). Next to a `decision` it is left out.
 

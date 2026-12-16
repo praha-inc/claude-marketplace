@@ -621,7 +621,9 @@ export const readPullRequest = (root: string, name: string): PullRequestData => 
   if (!isRecord(value) || value['name'] !== name || !Array.isArray(value['updates'])) {
     throw new Error(`${data} is not the data of the pull request directory "${name}".`);
   }
-  return value as PullRequestData;
+  // Data that was written before there was such a list holds none.
+  const turnedDown = Array.isArray(value['turnedDown']) ? value['turnedDown'].filter((entry): entry is string => typeof entry === 'string') : [];
+  return { ...(value as PullRequestData), turnedDown };
 };
 
 export const writePullRequest = (root: string, data: PullRequestData): void => {

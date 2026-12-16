@@ -603,11 +603,18 @@ const open = (context: Context, data: PullRequestData): Outcome => {
   if (dryRun) {
     // The description and the page are left to read next to the data, as they would be written.
     writeFileSync(files.description, bodyWith(null));
+    let written = false;
     if (hasPage) {
-      writeFileSync(files.page, pageOf(existing?.number ?? null));
+      // As when it is published: a page that cannot be written keeps no pull request back.
+      try {
+        writeFileSync(files.page, pageOf(existing?.number ?? null));
+        written = true;
+      } catch (error) {
+        warnings.push(`The page of the pull request could not be written, so it would be opened without one: ${errorMessage(error)}`);
+      }
     }
     const change = existing === null ? 'create a pull request' : `rebuild #${existing.number}`;
-    return outcome(data, 'done', `Would push ${head} to ${branch} and ${change} titled "${title}"${automerge ? ', merging on its own' : ''}. Its description is in ${files.description}${hasPage ? `, and its page in ${files.page}` : ''}.`, { warnings });
+    return outcome(data, 'done', `Would push ${head} to ${branch} and ${change} titled "${title}"${automerge ? ', merging on its own' : ''}. Its description is in ${files.description}${written ? `, and its page in ${files.page}` : ''}.`, { warnings });
   }
 
   // The branch is only replaced when it still holds what was read above.

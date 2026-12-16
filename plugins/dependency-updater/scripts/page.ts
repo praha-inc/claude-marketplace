@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { detailsParts, HISTORY_TITLE } from './details.ts';
-import { describeChange } from './shared.ts';
+import { describeChange, isReason } from './shared.ts';
 import { dependencyNames, IMPACT_LABELS, IMPACTS, notesLink } from './summaries.ts';
 import { fill, html } from './template.ts';
 import { toHtml } from './text.ts';
@@ -46,7 +46,8 @@ const kindOf = (data: PullRequestData): string => {
   if (data.kind === 'group') {
     return data.automerge.wanted ? 'グループです。チェックが通ると、自動でマージされます。' : 'グループです。自動ではマージされません。';
   }
-  return `${REASON_WORDS[data.reason ?? 'requested']}${data.unresolved ? 'リポジトリのスクリプトは、まだ通っていません。' : ''}`;
+  // The reason is read from the data, which may name one this plugin does not know.
+  return `${REASON_WORDS[isReason(data.reason) ? data.reason : 'requested']}${data.unresolved ? 'リポジトリのスクリプトは、まだ通っていません。' : ''}`;
 };
 
 const distinct = (values: string[]): string[] => [...new Set(values)];

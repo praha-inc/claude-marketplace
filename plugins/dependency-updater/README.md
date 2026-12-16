@@ -2,7 +2,7 @@
 
 A Claude Code plugin that updates dependencies in batches. It opens one pull request for each group of updates your [Renovate](https://docs.renovatebot.com/) configuration defines.
 
-Before a pull request is opened, its updates are tried: they are installed, the scripts of your repository are run with them, and the release notes of every dependency are read against your code. A dependency that needs more than a new version, because it breaks a script or because its notes announce a change your code would have to follow, is moved to a pull request of its own, and the change to your code is made there for you to review. The rest of the group is opened without it, and can merge on its own.
+Before a pull request is opened, its updates are tried: they are installed, the scripts of your repository are run with them, and the release notes of every dependency are read against your code. A dependency that needs more than a new version, because it breaks a script or because its notes announce a change your code would have to follow, is moved to a pull request of its own, and the change to your code is made there for you to review. So is one whose new version brings a better way to write code you have: that code is rewritten there. The rest of the group is opened without it, and can merge on its own.
 
 The same look leaves a summary of each update behind: a line in the description of its pull request, and a page with the rest, so that you can tell what a group holds without opening the release notes of every dependency.
 
@@ -383,18 +383,31 @@ A pull request someone else pushed to is left to that person: nothing is done fo
 | `implicit` | The repository writes the same version where the update does not reach: in the name of an image, the runtime of a function, `engines`, the matrix of a workflow. Or a dependency that has to move with it, such as Node.js and `@types/node`, is updated alone. | The dependencies that belong together are put into one pull request, and the other places are brought to the same version. |
 | `breaking` | The release notes say that something was removed, renamed or behaves differently, **and** the repository uses exactly that. Also when the scripts pass. | The places are changed to fit the new version. |
 | `deprecated` | The release notes deprecate an API and name what replaces it, **and** the repository uses that API. | The places are moved to the new API. |
+| `improvement` | The release notes add an API, an option or a way of writing that replaces code the repository has, released as stable, **and** the rewrite keeps what the code does. | The places are rewritten to it. |
 | `decision` | The repository says not to: a comment next to the declaration, or its instructions, hold the version back. | Nothing. The pull request waits for you, with the reason. |
 | `requested` | You asked for it in a comment. | What you asked for. |
 
-Nothing else moves a dependency: not that an update is a major one, not a breaking change in something your code does not use. A dependency nothing is wrong with stays where Renovate put it.
+Nothing else moves a dependency: not that an update is a major one, not a breaking change in something your code does not use. A dependency nothing is wrong with, and nothing can be written better with, stays where Renovate put it.
 
 Dependencies that need one and the same change share a pull request, also when they left their group for different reasons. When a new version of a library makes a check demand a newer runtime, and the runtime is updated as well, both end in the line that names the runtime: two pull requests would each hold half of that change. That two dependencies change the same lock file does not put them together.
 
-When the release notes show an API that would improve code you have, nothing is changed and nothing is moved. It is recorded as a **suggestion**, on the page of the pull request. Ask for it with a `/deps` comment when you want it.
+#### An improvement
+
+`improvement` is the one reason nothing is wrong for. The update would pass in its group, and it is taken out so that the rewrite it makes possible is made with it, in a pull request you review: a helper you wrote by hand that the dependency now ships, a call that takes one step where it took three, a format the maintainers moved on from. It is held to more than the other reasons, because it sends a working update to you:
+
+- The code that is rewritten is in the repository today. What you could start to use is not rewritten into anything.
+- The maintainers released it as stable: not as an experiment, a preview or behind a flag.
+- The rewrite says what the code said before. Nothing that changes behaviour is done for it.
+
+Every place of that kind is rewritten, not only the first ones that were found. When the dependency ships a command that makes the rewrite and it is installed, it may be used, and nothing is fetched for it. When your scripts do not pass with the rewrite, it is taken back, in part or as a whole: the pull request then holds what could be rewritten, or the update alone, and says what was left as it is. It is never opened with failing scripts for an improvement.
+
+Close the pull request without merging to turn the rewrite down. Unlike for the other reasons, that does not turn the version down: the update goes back into its group in the next run, and is not taken out for an improvement again until it is merged.
+
+What does not meet the conditions is recorded as a **suggestion**, on the page of the pull request, and nothing is changed or moved for it: an API you have no code for yet, one that is still experimental, a rewrite that would change behaviour, one you turned down. Ask for it with a `/deps` comment when you want it.
 
 ### An individual pull request
 
-While it is open, updates of that dependency of the same type stay out of their group. Merge it to finish the update. Close it without merging to turn that version down: the next version is tried in the group again.
+While it is open, updates of that dependency of the same type stay out of their group. Merge it to finish the update. Close it without merging to turn that version down: the next version is tried in the group again. One that was opened for an [improvement](#an-improvement) is the exception: closing it turns the rewrite down, and the update goes back into its group.
 
 Its description says how it came about: why it is a pull request of its own, what was wrong, the cause, what was changed, how that was verified, what the reviews found, and what is left to do. It has two commits, the update and the fix, so that you can read the fix apart from the lock file.
 
@@ -417,7 +430,7 @@ The description links to a page with the rest: the places in your repository, th
 
 Pull request artifacts are a public preview of github.com. Whoever reads a page has to turn on **Pull Request Artifacts** under **Feature preview** in the menu of their account first: without it there is no Artifacts tab, and the link leads to the pull request itself.
 
-The summaries are written by Claude from the release notes, and nobody checks them. They are shown as text, and nothing is decided from them. Release notes are read from github.com only, from the repository Renovate names as the source: the releases, or the changelog at its root.
+The summaries are written by Claude from the release notes, and nobody checks them. They are shown as text, and nothing is decided from them. Release notes are read from github.com only, from the repository Renovate names as the source: the releases, or the changelog at its root. Long notes are cut: the first release of a major version is given the most room, and where a link leads and who is thanked is left out of all of them, so that a long list of changes is read to its end.
 
 ### Files under `.github/`
 

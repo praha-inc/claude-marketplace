@@ -45,8 +45,12 @@ export type NotesSource = 'releases' | (typeof CHANGELOG_FILES)[number];
 /** `group` holds the updates Renovate puts on one branch. `individual` holds dependencies that were taken out of a group. */
 export type Kind = 'group' | 'individual';
 
-/** Why a dependency is in a pull request of its own, and not in its group. */
-export const REASONS = ['failed', 'implicit', 'breaking', 'deprecated', 'decision', 'requested'] as const;
+/**
+ * Why a dependency is in a pull request of its own, and not in its group. `improvement` is
+ * the one reason nothing is wrong for: the new version brings a better way to write code
+ * the repository has, and the pull request rewrites that code.
+ */
+export const REASONS = ['failed', 'implicit', 'breaking', 'deprecated', 'improvement', 'decision', 'requested'] as const;
 export type Reason = (typeof REASONS)[number];
 
 /** What the marker in the description of a pull request records. */
@@ -124,6 +128,11 @@ export type PullRequestData = {
   updates: Update[];
   /** For a group: the updates that were taken out of it in this run, which must not be applied with it. */
   withheld: Update[];
+  /**
+   * For a group: the dependencies whose rewrite to what a new version brings a person turned
+   * down, by closing the pull request that held it. They are not taken out for it again.
+   */
+  turnedDown: string[];
   /** The pull request that is changed, or null to create one. */
   pullRequest: number | null;
   /** The head of that pull request when the data was made. */
@@ -640,6 +649,7 @@ export const newPullRequest = (given: Pick<PullRequestData, 'name' | 'action' | 
   return {
     automerge: { configured: false, wanted: false },
     withheld: [],
+    turnedDown: [],
     pullRequest: null,
     head: null,
     reason: null,

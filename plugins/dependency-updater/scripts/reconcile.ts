@@ -71,6 +71,10 @@ export const directoryName = (branch: string, taken: Set<string>): string => {
  *   and that type of update is open, whatever version it is for: the individual one does not
  *   follow new versions. It also stays out when the individual pull request for exactly that
  *   version was closed without merging, which is how a person turns an update down.
+ * - Closing an individual pull request that was opened for an `improvement` turns down the
+ *   rewrite it held, and not the version, which nothing was wrong with: the update goes
+ *   back into its group, and the group is told not to take it out for an improvement again
+ *   while it starts from the version that pull request started from.
  * - A group is left alone when someone else pushed to its branch, or when its branch
  *   belongs to something this plugin did not create as a group.
  * - A group is rebuilt when its updates changed or it conflicts with the base branch, and
@@ -82,7 +86,9 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
   const result: Reconciliation = { pullRequests: [], left: [], excluded: [], problems: [] };
   const own = pullRequests.filter((pullRequest) => pullRequest.marker !== null && !pullRequest.isCrossRepository);
   const openIndividual = own.filter((pullRequest) => pullRequest.state === 'OPEN' && pullRequest.marker?.kind === 'individual');
-  const declined = own.filter((pullRequest) => pullRequest.state === 'CLOSED' && pullRequest.marker?.kind === 'individual');
+  const closedIndividual = own.filter((pullRequest) => pullRequest.state === 'CLOSED' && pullRequest.marker?.kind === 'individual');
+  const declined = closedIndividual.filter((pullRequest) => pullRequest.marker?.reason !== 'improvement');
+  const rewritesDeclined = closedIndividual.filter((pullRequest) => pullRequest.marker?.reason === 'improvement');
 
   const numbersBy = (from: KnownPullRequest[], key: (update: Update) => string): Map<string, number> => {
     return new Map(from.flatMap((pullRequest) => (pullRequest.marker?.updates ?? []).map((update) => [key(update), pullRequest.number])));
@@ -90,6 +96,9 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
   const typeKey = (update: Update): string => `${dependencyKey(update)}|${update.updateType}`;
   const individualTypes = numbersBy(openIndividual, typeKey);
   const declinedTargets = numbersBy(declined, targetKey);
+  // The notes between the same version and a newer one name the same additions again.
+  const startKey = (update: Update): string => `${dependencyKey(update)}|${update.currentValue ?? ''}`;
+  const declinedRewrites = numbersBy(rewritesDeclined, startKey);
 
   const taken = new Set<string>();
   const leave = (pullRequest: KnownPullRequest, reason: string): void => {
@@ -114,6 +123,7 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
     }));
   };
   const open = (branch: DetectedBranch, updates: Update[], pullRequest: KnownPullRequest | null, note: string | null): void => {
+    const turnedDown = [...new Set(updates.filter((update) => declinedRewrites.has(startKey(update))).map((update) => update.depName))];
     result.pullRequests.push(newPullRequest({
       name: directoryName(branch.branchName, taken),
       action: 'open',
@@ -123,6 +133,7 @@ export const reconcile = ({ branches, pullRequests, remoteBranches, baseRef }: I
       labels: branch.labels,
       automerge: { configured: branch.automerge, wanted: false },
       updates,
+      turnedDown,
       pullRequest: pullRequest?.number ?? null,
       head: pullRequest?.headRefOid ?? null,
       note,

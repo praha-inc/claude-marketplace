@@ -6,7 +6,7 @@
  * Usage: node split.ts <group> --reason <reason> --dependency <name> [--dependency <name>]... [--into <individual>]
  *
  * - `--reason` is why the dependencies leave their group: failed, implicit, breaking,
- *   deprecated, decision or requested.
+ *   deprecated, improvement, decision or requested.
  * - `--dependency` names a dependency of the group, as its updates name it. Dependencies
  *   that are named together go into one pull request, named for the first.
  * - `--into` adds the dependencies to an individual pull request directory that was made in

@@ -1,0 +1,103 @@
+name: Push the resolution of a conflict
+description: Checks what the job that resolved a conflict left, and pushes it to the pull request as a GitHub App, or records on the pull request that the conflict is left to a person. Runs neither Claude nor any code of the repository.
+
+inputs:
+  app-id:
+    description: The ID of the GitHub App that pushes the branch and comments, or its client ID.
+    required: true
+  private-key:
+    description: A private key of that App.
+    required: true
+  pull-request:
+    description: The number of the pull request, the output "conflict" of actions/next.
+    required: true
+  head:
+    description: The commit of its head, the output "conflict-head" of actions/next.
+    required: true
+  base:
+    description: The commit of its base branch, the output "conflict-base" of actions/next.
+    required: true
+  auto-merge-after-resolve:
+    description: >-
+      What becomes of auto-merge on a pull request whose conflict was resolved: "keep" leaves it on, so that
+      the pull request merges once its checks pass, and "disable" turns it off before the push, for a person to
+      look at the resolution first.
+    required: false
+    default: keep
+  label:
+    description: The label that asks for a pull request to be rebased, as actions/next was given it. It is removed once the conflict was dealt with.
+    required: false
+    default: rebase
+  artifact:
+    description: The name of the artifact the job that resolved uploaded its data as.
+    required: false
+    default: pr-rebaser
+
+runs:
+  using: composite
+  steps:
+    # With the token of the job, which only reads. A job that left nothing gave up.
+    - name: Download the data
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        ARTIFACT: ${{ inputs.artifact }}
+      run: |
+        if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null; then
+          echo "::error title=pr-rebaser::The scripts of pr-rebaser need Node.js 24 or later, and this job has $(node --version 2>/dev/null || echo none). Set it up before this step."
+          exit 1
+        fi
+        work="${RUNNER_TEMP}/pr-rebaser"
+        rm -rf "${work}"
+        mkdir -p "${work}/data" "${work}/repository"
+        gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" --paginate --slurp > "${work}/artifacts.json"
+        if ARTIFACT="${ARTIFACT}" node -e 'const pages = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.exit(pages.some((page) => (page.artifacts ?? []).some((artifact) => artifact.name === process.env.ARTIFACT)) ? 0 : 1)' "${work}/artifacts.json"; then
+          gh run download "${GITHUB_RUN_ID}" --name "${ARTIFACT}" --dir "${work}/data"
+        else
+          echo "::notice title=pr-rebaser::The run has no artifact \"${ARTIFACT}\": the job that resolves left no result."
+        fi
+
+    - name: Create a token of the GitHub App
+      id: token
+      shell: bash
+      env:
+        APP_ID: ${{ inputs.app-id }}
+        APP_PRIVATE_KEY: ${{ inputs.private-key }}
+        SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: node "${SCRIPTS}/app-token.ts"
+
+    # In a repository of its own, so that nothing a step of the job left in the workspace has a part in it,
+    # and git asks the GitHub CLI for the token of the App, which is written to no file.
+    - name: Push
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+        GIT_USER_NAME: ${{ steps.token.outputs.name }}
+        GIT_USER_EMAIL: ${{ steps.token.outputs.email }}
+        PULL_REQUEST: ${{ inputs.pull-request }}
+        HEAD: ${{ inputs.head }}
+        BASE: ${{ inputs.base }}
+        AUTO_MERGE: ${{ inputs.auto-merge-after-resolve }}
+        LABEL: ${{ inputs.label }}
+        SCRIPTS: ${{ github.action_path }}/../../scripts
+        GIT_TERMINAL_PROMPT: '0'
+        GIT_CONFIG_COUNT: '3'
+        GIT_CONFIG_KEY_0: credential.helper
+        GIT_CONFIG_VALUE_0: ''
+        GIT_CONFIG_KEY_1: credential.helper
+        GIT_CONFIG_VALUE_1: '!gh auth git-credential'
+        GIT_CONFIG_KEY_2: core.hooksPath
+        GIT_CONFIG_VALUE_2: /dev/null
+      run: |
+        work="${RUNNER_TEMP}/pr-rebaser"
+        cd "${work}/repository"
+        node "${SCRIPTS}/push.ts" --data "${work}/data" --auto-merge "${AUTO_MERGE}" --label "${LABEL}"
+
+    # The token would last an hour. Nothing needs it after this step.
+    - name: Revoke the token
+      if: always() && steps.token.outputs.token != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+      run: gh api --method DELETE installation/token || echo "::warning title=pr-rebaser::The token of the GitHub App could not be revoked. It expires within an hour."

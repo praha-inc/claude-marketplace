@@ -1,0 +1,8 @@
+{
+  "name": "pr-rebaser",
+  "description": "Keeps the pull requests that wait to merge on top of their base branch. A skill rebases a branch and resolves its conflicts, and actions for GitHub Actions rebase the pull request that has waited longest with auto-merge on, every time another one merges, and have Claude resolve the conflicts of the ones that cannot be rebased as they are.",
+  "author": {
+    "name": "PrAha, Inc.",
+    "url": "https://praha-inc.com"
+  }
+}

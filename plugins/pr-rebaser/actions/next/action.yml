@@ -1,0 +1,84 @@
+name: Rebase the next pull request
+description: Rebases the pull request that has waited longest to merge into the default branch with auto-merge on, and the ones that carry the label that asks for it, as a GitHub App. Runs neither Claude nor any code of the repository.
+
+inputs:
+  app-id:
+    description: The ID of the GitHub App that rebases the branches, or its client ID.
+    required: true
+  private-key:
+    description: A private key of that App.
+    required: true
+  resolve-conflicts:
+    description: Set to "true" to name one pull request that conflicts with its base branch, for the jobs that resolve it.
+    required: false
+    default: 'false'
+  label:
+    description: The label that asks for a pull request to be rebased whatever waits. Leave it empty to listen to none.
+    required: false
+    default: rebase
+  dry-run:
+    description: Set to "true" to decide and report without changing anything on GitHub.
+    required: false
+    default: 'false'
+
+outputs:
+  result:
+    description: >-
+      What became of the pull requests that wait: "rebased" when one was rebased, "in-progress" when one is
+      up to date and waits for its checks, and "idle" when there is nothing to do.
+    value: ${{ steps.next.outputs.result }}
+  pull-request:
+    description: The number of the waiting pull request that was rebased, or nothing.
+    value: ${{ steps.next.outputs.pull-request }}
+  conflict:
+    description: The number of the pull request whose conflict is to be resolved, or nothing.
+    value: ${{ steps.next.outputs.conflict }}
+  conflict-head:
+    description: The commit of the head of that pull request.
+    value: ${{ steps.next.outputs.conflict-head }}
+  conflict-base:
+    description: The commit of its base branch it is to be rebased onto.
+    value: ${{ steps.next.outputs.conflict-base }}
+
+runs:
+  using: composite
+  steps:
+    - name: Create a token of the GitHub App
+      id: token
+      shell: bash
+      env:
+        APP_ID: ${{ inputs.app-id }}
+        APP_PRIVATE_KEY: ${{ inputs.private-key }}
+        SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: |
+        if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null; then
+          echo "::error title=pr-rebaser::The scripts of pr-rebaser need Node.js 24 or later, and this job has $(node --version 2>/dev/null || echo none). Set it up before this step."
+          exit 1
+        fi
+        node "${SCRIPTS}/app-token.ts"
+
+    # GitHub is read with the token of the job, which only reads. The token of the App rebases,
+    # comments and removes the label: a branch the token of the job updated would not have its checks run.
+    - name: Rebase
+      id: next
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        APP_TOKEN: ${{ steps.token.outputs.token }}
+        LABEL: ${{ inputs.label }}
+        RESOLVE_CONFLICTS: ${{ inputs.resolve-conflicts }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: |
+        arguments=(--label "${LABEL}")
+        if [ "${RESOLVE_CONFLICTS}" = "true" ]; then arguments+=(--resolve-conflicts); fi
+        if [ "${DRY_RUN}" = "true" ]; then arguments+=(--dry-run); fi
+        node "${SCRIPTS}/next.ts" "${arguments[@]}"
+
+    # The token would last an hour. Nothing needs it after this step.
+    - name: Revoke the token
+      if: always() && steps.token.outputs.token != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+      run: gh api --method DELETE installation/token || echo "::warning title=pr-rebaser::The token of the GitHub App could not be revoked. It expires within an hour."

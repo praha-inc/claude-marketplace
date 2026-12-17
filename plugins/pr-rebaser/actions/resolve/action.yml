@@ -1,0 +1,55 @@
+name: Prepare the resolution of a conflict
+description: Decides whether Claude is started to resolve the conflict of the pull request actions/next named, before anything of that pull request runs, and gives the step that runs Claude its prompt and its arguments.
+
+inputs:
+  pull-request:
+    description: The number of the pull request, the output "conflict" of actions/next.
+    required: true
+  head:
+    description: The commit of its head, the output "conflict-head" of actions/next. The job has it checked out.
+    required: true
+  base:
+    description: The commit of its base branch, the output "conflict-base" of actions/next.
+    required: true
+  allowed-tools:
+    description: >-
+      The tools Claude may use besides the ones the plugin needs, as --allowedTools of Claude Code takes them,
+      separated by commas: the package manager of the repository and whatever its checks are started with,
+      such as "Bash(pnpm:*)".
+    required: false
+    default: ''
+
+outputs:
+  run:
+    description: Whether Claude is to be started, as "true" or "false". Nothing of the pull request is installed or run when it is not.
+    value: ${{ steps.prepare.outputs.run }}
+  reason:
+    description: Why Claude is not started.
+    value: ${{ steps.prepare.outputs.reason }}
+  prompt:
+    description: The prompt for the step that runs Claude.
+    value: ${{ steps.prepare.outputs.prompt }}
+  claude-args:
+    description: The arguments of Claude Code for the step that runs Claude, one on a line.
+    value: ${{ steps.prepare.outputs.claude-args }}
+
+runs:
+  using: composite
+  steps:
+    # What actions/next chose is read from the environment, and never put into a command.
+    - name: Prepare
+      id: prepare
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PULL_REQUEST: ${{ inputs.pull-request }}
+        HEAD: ${{ inputs.head }}
+        BASE: ${{ inputs.base }}
+        ALLOWED_TOOLS: ${{ inputs.allowed-tools }}
+        SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: |
+        if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null; then
+          echo "::error title=pr-rebaser::The scripts of pr-rebaser need Node.js 24 or later, and this job has $(node --version 2>/dev/null || echo none). Set it up before this step."
+          exit 1
+        fi
+        node "${SCRIPTS}/prepare.ts" --allowed-tools "${ALLOWED_TOOLS}"

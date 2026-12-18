@@ -10,7 +10,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { BLOCKS, displayTarget, filesOf, githubRepository, isRecord } from './shared.ts';
+import { BLOCKS, changelogUrl, displayTarget, filesOf, githubRepository, isChangelogPath, isRecord } from './shared.ts';
 import { cut, lengthOf, plainMarkdown, toMarkdown } from './text.ts';
 
 import type { Impact, PullRequestData, Update } from './shared.ts';
@@ -206,9 +206,10 @@ export const targetNames = (updates: Update[], depName: string): string => {
 
 /**
  * The link to the notes of a dependency: the releases of its repository, or its changelog.
- * The address is made here, of the repository Renovate names as the source and of one of a
- * few names, so that it leads to github.com and nowhere else whatever a file holds. Null
- * when no notes were read, or the source is not on GitHub.
+ * The address is made here, of the repository Renovate names as the source and of the path
+ * of a changelog, which is plain names of directories and one of a few names of a file, so
+ * that it leads to github.com and nowhere else whatever a file holds. Null when no notes
+ * were read, or the source is not on GitHub.
  */
 export const notesLink = (data: PullRequestData, depName: string): { url: string; label: string } | null => {
   const repository = data.updates
@@ -219,9 +220,10 @@ export const notesLink = (data: PullRequestData, depName: string): { url: string
   if (source === undefined || source === null || repository === undefined) {
     return null;
   }
-  return source === 'releases'
-    ? { url: `https://github.com/${repository}/releases`, label: 'リリース' }
-    : { url: `https://github.com/${repository}/blob/HEAD/${source}`, label: source };
+  if (source === 'releases') {
+    return { url: `https://github.com/${repository}/releases`, label: 'リリース' };
+  }
+  return isChangelogPath(source) ? { url: changelogUrl(repository, source), label: source } : null;
 };
 
 /**

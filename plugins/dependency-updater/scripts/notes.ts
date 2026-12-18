@@ -1,9 +1,11 @@
 /**
  * What changed in a dependency between the version a repository has and the one an update
  * leads to, as its maintainers describe it: the notes of its releases on GitHub, or the
- * part of its changelog between the two versions. plan.ts saves them for every dependency
- * of a pull request, so that Claude reads them from files and asks nothing of the network,
- * and splits them into the units the readers take.
+ * part of its changelog between the two versions. The changelog is the one at the root of
+ * the repository, or, where a repository holds several packages and the root tells nothing
+ * of this one, the one in the directory that has the name of the package. plan.ts saves
+ * them for every dependency of a pull request, so that Claude reads them from files and
+ * asks nothing of the network, and splits them into the units the readers take.
  *
  * Only read from the repository Renovate names as the source of the dependency, and only
  * on github.com. What is read is text that others wrote: it is saved to files to be read
@@ -13,9 +15,9 @@ import { execFile } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { CHANGELOG_FILES, filesOf, githubRepository, slug, writeJson } from './shared.ts';
+import { CHANGELOG_FILES, changelogUrl, filesOf, githubRepository, isDirectoryName, isRecord, slug, writeJson } from './shared.ts';
 
-import type { NotesEntry, NotesSource, PullRequestData, Unit, Update } from './shared.ts';
+import type { ChangelogPath, NotesEntry, NotesSource, PullRequestData, Unit, Update } from './shared.ts';
 
 /** How much is kept of the notes of one release, and of one dependency, in characters. */
 const RELEASE_LIMIT = 12_000;
@@ -55,27 +57,55 @@ export type Reader = (args: string[]) => Promise<string>;
 type Described = { text: string | null; note: string | null; source: NotesSource | null };
 
 /**
+ * The first version in a text, and its build number. A number that is part of a name, as in
+ * `es5-shim@4.0.0`, is not the version.
+ */
+const VERSION = /(?:^|[^0-9a-z.])v?(\d+(?:\.\d+){0,2})(?:\+(\d+)(?![\w.]))?/i;
+
+/** The words a version that comes before a release is written with. */
+const PRE_RELEASE = 'alpha|beta|rc|next|canary|pre|preview|dev|nightly|experimental|snapshot';
+
+/**
  * The numbers of the first version in a text, such as `[1, 2, 3]` for `v1.2.3`, `^1.2.3`,
  * `1.2.3-alpine` or `pkg@1.2.3`, with fewer when fewer are written: `[24]` for `24`.
- * Null when the text names no version, as a digest does.
+ * A build number, which a package of Dart counts its releases of one version with, is the
+ * fourth: `[1, 2, 3, 4]` for `1.2.3+4`. Null when the text names no version, as a digest does.
  */
 export const parseVersion = (text: string): number[] | null => {
   if (/^(?:sha\d+:)?[0-9a-f]{7,}$/i.test(text.trim())) {
     return null;
   }
-  // A number that is part of a name, as in `es5-shim@4.0.0`, is not the version.
-  const match = /(?:^|[^0-9a-z.])v?(\d+(?:\.\d+){0,2})/i.exec(text);
-  return match?.[1] === undefined ? null : match[1].split('.').map(Number);
+  const match = VERSION.exec(text);
+  if (match?.[1] === undefined) {
+    return null;
+  }
+  const numbers = match[1].split('.').map(Number);
+  return numbers.length === 3 && match[2] !== undefined ? [...numbers, Number(match[2])] : numbers;
 };
 
 /** Whether a version is written as one that comes before a release, such as `1.2.3-beta.1`. */
 const isPreRelease = (text: string): boolean => {
-  return /\d[-.]?(?:alpha|beta|rc|next|canary|pre|preview|dev|nightly|experimental|snapshot)/i.test(text);
+  return new RegExp(String.raw`\d[-.]?(?:${PRE_RELEASE})`, 'i').test(text);
+};
+
+/**
+ * What the first version in a text is called as one that comes before a release, such as
+ * `-beta.2` for `2.0.0-beta.2`, and nothing for a release. Only what follows the version
+ * says so: the heading of a release may name the version before it, as in
+ * `[2.0.0](…/compare/v2.0.0-beta.2...v2.0.0)`. After a hyphen it is whatever the
+ * maintainers call such a version, as in `5.0.0-nullsafety.1`, and not a date.
+ */
+const preReleaseSuffix = (text: string): string => {
+  const match = VERSION.exec(text);
+  const rest = match === null ? '' : text.slice(match.index + match[0].length);
+  return new RegExp(String.raw`^(?:-(?!\d{4}[-./]\d)[0-9a-z]|\.?(?:${PRE_RELEASE}))[0-9a-z.+-]*`, 'i').exec(rest)?.[0] ?? '';
 };
 
 /**
  * Compares a version with a bound. A bound that is written with fewer numbers stands for
  * every version that begins with them: `24` is passed by `25.0.0`, and not by `24.9.0`.
+ * Likewise a bound without a build number stands for every build of its version, which is
+ * how the versions of most packages are ordered: `1.2.3+4` is not newer than `1.2.3`.
  */
 const compare = (version: number[], bound: number[]): number => {
   for (let index = 0; index < 3; index += 1) {
@@ -84,7 +114,32 @@ const compare = (version: number[], bound: number[]): number => {
       return difference;
     }
   }
-  return 0;
+  return bound[3] === undefined ? 0 : (version[3] ?? 0) - bound[3];
+};
+
+/**
+ * A version as a bound that counts builds: `1.2.3` is passed by `1.2.3+1`. That is how the
+ * versions of a package of Dart are ordered, and the order versions are listed in.
+ */
+const countingBuilds = (version: number[]): number[] => {
+  return version.length === 3 ? [...version, 0] : version;
+};
+
+/** A version written out in full: three numbers, and its build number when it has one. As a bound it stands for itself alone. */
+const fullVersion = (version: number[]): number[] => {
+  const [major = 0, minor = 0, patch = 0, ...build] = version;
+  return [major, minor, patch, ...build];
+};
+
+/** A version as a changelog names it: three numbers, and its build number when it has one. */
+const versionName = (version: number[]): string => {
+  const [major, minor, patch, build] = fullVersion(version);
+  return `${major}.${minor}.${patch}${build === undefined ? '' : `+${build}`}`;
+};
+
+/** The order of two releases: by their versions, and a version that came before a release before it. */
+const compareReleases = (left: { version: number[]; release: Release }, right: { version: number[]; release: Release }): number => {
+  return compare(left.version, countingBuilds(fullVersion(right.version))) || Number(right.release.prerelease) - Number(left.release.prerelease);
 };
 
 /** Whether a version lies after `from` and not after `to`. */
@@ -115,7 +170,7 @@ export const releasesBetween = (releases: Release[], depName: string, from: numb
       const version = parseVersion(release.tag_name);
       return version !== null && isBetween(version, from, to) ? [{ release, version }] : [];
     })
-    .toSorted((left, right) => compare(left.version, right.version))
+    .toSorted((left, right) => compare(left.version, countingBuilds(fullVersion(right.version))))
     .map(({ release }) => release);
 };
 
@@ -144,11 +199,11 @@ export const compactNotes = (text: string): string => {
  * version most, then the first of a minor one. Decides which notes are kept when not all fit.
  */
 const weight = (release: Release): number => {
-  const [, minor = 0, patch = 0] = parseVersion(release.tag_name) ?? [];
-  if (minor === 0 && patch === 0) {
+  const [, minor = 0, patch = 0, build = 0] = parseVersion(release.tag_name) ?? [];
+  if (minor === 0 && patch === 0 && build === 0) {
     return 2;
   }
-  return patch === 0 ? 1 : 0;
+  return patch === 0 && build === 0 ? 1 : 0;
 };
 
 /** The notes of the releases as one text, within the limit, and which releases it leaves out. */
@@ -180,18 +235,36 @@ export const renderReleases = (releases: Release[], limit = DEPENDENCY_LIMIT): {
   return { text: sections.join('\n\n'), omitted: releases.filter((release) => !kept.has(release)).map((release) => release.tag_name) };
 };
 
-type Heading = { index: number; level: number; version: number[] | null };
+type Named = { version: number[] | null; suffix: string; packageName: string | null };
+type Heading = Named & { index: number; level: number };
+
+/**
+ * The package a heading names its version for, in a changelog that tells of several: as
+ * `pkg@1.2.3`, or with the name as code, as in `` `pkg` - `v1.2.3` ``. Null for a heading
+ * that names a version alone.
+ */
+const packageNameOf = (text: string): string | null => {
+  const match = /^(?:`([^`\s]+)`\s+-\s+`?|((?:@[\w.-]+\/)?[\w.-]+)@)v?\d/i.exec(text.trim());
+  const name = match?.[1] ?? match?.[2] ?? null;
+  // A version, in backticks or before a date, is the version of the heading, not a name.
+  return name === null || !/[a-z_]/i.test(name) || parseVersion(name) !== null ? null : name;
+};
+
+/** What the text of a heading names: a version, how it is called when it came before a release, and the package it is of. */
+const namedIn = (text: string): Named => {
+  return { version: parseVersion(text), suffix: preReleaseSuffix(text), packageName: packageNameOf(text) };
+};
 
 /** The headings of a Markdown text, written with `#` or underlined, with the version each names. */
 const headingsOf = (lines: string[]): Heading[] => {
   return lines.flatMap((line, index) => {
     const marked = /^(#{1,4})\s+(.*)$/.exec(line);
     if (marked?.[1] !== undefined) {
-      return [{ index, level: marked[1].length, version: parseVersion(marked[2] ?? '') }];
+      return [{ index, level: marked[1].length, ...namedIn(marked[2] ?? '') }];
     }
     const underline = lines[index + 1] ?? '';
     if (line.trim() !== '' && line.length < 80 && /^(?:={3,}|-{3,})\s*$/.test(underline)) {
-      return [{ index, level: underline.startsWith('=') ? 1 : 2, version: parseVersion(line) }];
+      return [{ index, level: underline.startsWith('=') ? 1 : 2, ...namedIn(line) }];
     }
     return [];
   });
@@ -200,26 +273,54 @@ const headingsOf = (lines: string[]): Heading[] => {
 /**
  * What a changelog says about the versions between two, each as the notes of a release,
  * the oldest first. Read from the headings that name a version, at the level of the first
- * one in the range.
+ * one in the range. The versions that came before a release are kept, since what breaks is
+ * often written under the first of them alone. Each is named in full, such as
+ * `2.0.0-beta.1`, and comes before its release. A changelog may tell of several packages,
+ * under headings that name each: what it says of another package than the dependency is
+ * left out.
  */
-export const changelogEntries = (changelog: string, from: number[], to: number[], url: string): Release[] => {
+export const changelogEntries = (changelog: string, depName: string, from: number[], to: number[], url: string): Release[] => {
   const lines = changelog.replaceAll('\r\n', '\n').split('\n');
   const headings = headingsOf(lines);
+  // The dependency may be named by a part of its name, as a module of Go or an artifact of Maven is.
+  const names = new Set([depName, ...depName.split(/[/:]/)].map((name) => name.toLowerCase()));
+  // One name alone is the name the repository gives what it releases, whatever the dependency is called.
+  const several = 1 < new Set(headings.flatMap((heading) => (heading.packageName === null ? [] : [heading.packageName.toLowerCase()]))).size;
+  const isOther = (heading: Heading): boolean => {
+    const name = heading.packageName?.toLowerCase();
+    return several && name !== undefined && !names.has(name) && !names.has(name.split('/').at(-1) ?? name);
+  };
   // A heading with one number is a date or a group of versions, not a version.
-  const isVersion = (heading: Heading): boolean => heading.version !== null && 2 <= heading.version.length;
+  const isVersion = (heading: Heading): boolean => heading.version !== null && 2 <= heading.version.length && !isOther(heading);
   const level = headings.find((heading) => isVersion(heading) && isBetween(heading.version ?? [], from, to))?.level;
-  return headings
-    .flatMap((heading, position) => {
-      if (heading.level !== level || !isVersion(heading) || !isBetween(heading.version ?? [], from, to)) {
-        return [];
-      }
-      const end = headings.slice(position + 1).find((other) => other.level <= heading.level)?.index ?? lines.length;
-      // The line under an underlined heading is part of the heading.
-      const body = lines.slice(heading.index + 1, end).join('\n').replace(/^(?:={3,}|-{3,})\s*\n/, '').trim();
-      const version = [0, 1, 2].map((index) => heading.version?.[index] ?? 0);
-      return body === '' ? [] : [{ version, release: { tag_name: version.join('.'), body, html_url: url, draft: false, prerelease: false } }];
-    })
-    .toSorted((left, right) => compare(left.version, right.version))
+  const entries = headings.flatMap((heading, position) => {
+    if (heading.level !== level || !isVersion(heading) || !isBetween(heading.version ?? [], from, to)) {
+      return [];
+    }
+    const end = headings.slice(position + 1).find((other) => other.level <= heading.level)?.index ?? lines.length;
+    // The line under an underlined heading is part of the heading.
+    const body = lines.slice(heading.index + 1, end).join('\n').replace(/^(?:={3,}|-{3,})\s*\n/, '').trim();
+    const version = fullVersion(heading.version ?? []);
+    const release = { tag_name: `${versionName(version)}${heading.suffix}`, body, html_url: url, draft: false, prerelease: heading.suffix !== '' };
+    return body === '' ? [] : [{ version, position, release }];
+  });
+  // Versions that came before one release say nothing of their order by their numbers: they are in the order of the file, which lists the newest first unless its versions rise.
+  const listed = headings.filter((heading) => heading.level === level && isVersion(heading));
+  // Where the numbers of two are the same, a release is the newer, or the one whose name is.
+  const byName = (left: Heading, right: Heading): number => {
+    if (left.suffix === '' || right.suffix === '') {
+      return left.suffix === '' ? 1 : -1;
+    }
+    return left.suffix.localeCompare(right.suffix, 'en', { numeric: true });
+  };
+  // Most of the headings that follow one another tell the order, whatever a stray heading says.
+  const steps = listed.slice(1).map((heading, index) => {
+    const before = listed[index] ?? heading;
+    return Math.sign(compare(before.version ?? [], countingBuilds(fullVersion(heading.version ?? []))) || byName(before, heading));
+  });
+  const rising = steps.reduce((sum, step) => sum + step, 0) < 0;
+  return entries
+    .toSorted((left, right) => compareReleases(left, right) || (rising ? left.position - right.position : right.position - left.position))
     .map(({ release }) => release);
 };
 
@@ -240,16 +341,99 @@ const fetchReleases = async (repository: string, from: number[], read: Reader): 
   return releases;
 };
 
-const fetchChangelog = async (repository: string, read: Reader): Promise<{ text: string; url: string; name: (typeof CHANGELOG_FILES)[number] } | null> => {
+type Changelog = { text: string; path: ChangelogPath };
+
+/** The changelog at the root of a repository, under the first of the names it is found with. */
+const fetchRootChangelog = async (repository: string, read: Reader): Promise<Changelog | null> => {
   for (const name of CHANGELOG_FILES) {
     try {
       const text = await read(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repository}/contents/${name}`]);
-      return { text, url: `https://github.com/${repository}/blob/HEAD/${name}`, name };
+      return { text, path: name };
     } catch {
       // The repository has no file of this name.
     }
   }
   return null;
+};
+
+/**
+ * The directories a repository that holds several packages may keep one of them in, by the
+ * name of the package: `packages/<name>`, `packages/<name>/<name>` where a package is kept
+ * next to the ones it is built from, `pkgs/<name>`, `third_party/packages/<name>`, and
+ * `<name>` at the root. The name of a scoped package is the part after its scope. None when
+ * the name could not be that of a directory, so that the address of a request is made of
+ * names of directories alone.
+ */
+export const packageDirectories = (depName: string): string[] => {
+  const name = depName.split('/').at(-1) ?? '';
+  return isDirectoryName(name) ? [`packages/${name}`, `packages/${name}/${name}`, `pkgs/${name}`, `third_party/packages/${name}`, name] : [];
+};
+
+/**
+ * The directories at the root of a repository, listed for a dependency before its
+ * directories are tried, so that a directory that is not there is not asked for.
+ */
+const fetchTopDirectories = async (repository: string, read: Reader): Promise<Set<string>> => {
+  try {
+    const listed: unknown = JSON.parse(await read(['api', `repos/${repository}/contents`]));
+    return new Set((Array.isArray(listed) ? listed : []).flatMap((entry: unknown) => {
+      return isRecord(entry) && entry['type'] === 'dir' && typeof entry['name'] === 'string' ? [entry['name']] : [];
+    }));
+  } catch {
+    // The repository could not be listed: no directory of it is read.
+    return new Set();
+  }
+};
+
+/** The changelog in a directory of a repository, when the directory is there and holds one. */
+const fetchDirectoryChangelog = async (repository: string, directory: string, read: Reader): Promise<Changelog | null> => {
+  try {
+    // The directory is listed once, and not asked for each name a changelog may have.
+    const listed: unknown = JSON.parse(await read(['api', `repos/${repository}/contents/${directory}`]));
+    const files = new Set((Array.isArray(listed) ? listed : []).flatMap((entry: unknown) => {
+      // A link to a file is read like one, as it is at the root.
+      return isRecord(entry) && (entry['type'] === 'file' || entry['type'] === 'symlink') && typeof entry['name'] === 'string' ? [entry['name']] : [];
+    }));
+    const name = CHANGELOG_FILES.find((candidate) => files.has(candidate));
+    if (name === undefined) {
+      return null;
+    }
+    const text = await read(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repository}/contents/${directory}/${name}`]);
+    return { text, path: `${directory}/${name}` };
+  } catch {
+    // The repository has no such directory, or the file could not be read.
+    return null;
+  }
+};
+
+/** What a changelog says about the versions between two, and which changelog said it. */
+type Found = { entries: Release[]; path: ChangelogPath | null };
+
+/** What is known of the changelogs of a repository when none was read, or none tells of the versions. */
+const NO_CHANGELOG: Found = { entries: [], path: null };
+
+/**
+ * What a changelog of a repository says about the versions between two, and which changelog
+ * said it. The one at the root is read first. A repository that holds several packages often
+ * has none there, or one that says nothing of this package, and keeps a changelog next to
+ * each package: the first of those that is found is read when the root gave nothing.
+ */
+const fetchChangelogEntries = async (repository: string, depName: string, from: number[], to: number[], read: Reader): Promise<Found> => {
+  const entriesOf = (changelog: Changelog): Release[] => changelogEntries(changelog.text, depName, from, to, changelogUrl(repository, changelog.path));
+  const root = await fetchRootChangelog(repository, read);
+  const rootEntries = root === null ? [] : entriesOf(root);
+  if (root !== null && 0 < rootEntries.length) {
+    return { entries: rootEntries, path: root.path };
+  }
+  const top = await fetchTopDirectories(repository, read);
+  for (const directory of packageDirectories(depName).filter((candidate) => top.has(candidate.split('/')[0] ?? ''))) {
+    const changelog = await fetchDirectoryChangelog(repository, directory, read);
+    if (changelog !== null) {
+      const entries = entriesOf(changelog);
+      return 0 < entries.length ? { entries, path: changelog.path } : NO_CHANGELOG;
+    }
+  }
+  return NO_CHANGELOG;
 };
 
 /**
@@ -275,7 +459,13 @@ const summarize = (versions: string[]): string => {
 const versionsOf = (update: Update): { fromText: string; toText: string; from: number[] | null; to: number[] | null } => {
   const fromText = update.currentValue ?? '';
   const toText = update.newVersion ?? update.newValue ?? '';
-  return { fromText, toText, from: parseVersion(fromText), to: parseVersion(toText) };
+  // Only a package of Dart counts its releases of one version with a build number. Renovate
+  // names the datasource of pub.dev `dart`, and its manager `pub`.
+  const bound = (text: string): number[] | null => {
+    const version = parseVersion(text);
+    return version !== null && update.datasource === 'dart' ? countingBuilds(version) : (version?.slice(0, 3) ?? null);
+  };
+  return { fromText, toText, from: bound(fromText), to: bound(toText) };
 };
 
 /**
@@ -298,15 +488,16 @@ export const describeChanges = async (update: Update, read: Reader): Promise<Des
   try {
     const releases = releasesBetween(await fetchReleases(repository, from, read), update.depName, from, to, toText);
     // The changelog fills in the versions that have no release notes.
-    const changelog = releases.length === 0 || missesMajor(releases, from, to) ? await fetchChangelog(repository, read) : null;
-    const known = new Set(releases.map((release) => (parseVersion(release.tag_name) ?? []).join('.')));
-    const entries = changelog === null ? [] : changelogEntries(changelog.text, from, to, changelog.url).filter((entry) => !known.has(entry.tag_name));
+    const changelog = releases.length === 0 || missesMajor(releases, from, to) ? await fetchChangelogEntries(repository, update.depName, from, to, read) : NO_CHANGELOG;
+    const known = new Set(releases.map((release) => versionName(parseVersion(release.tag_name) ?? [])));
+    // A version that came before a release is told of in the notes of that release.
+    const entries = changelog.entries.filter((entry) => !known.has(versionName(parseVersion(entry.tag_name) ?? [])));
     if (releases.length === 0 && entries.length === 0) {
       return { text: null, note: `https://github.com/${repository} has no release notes and no changelog for the versions between the two.`, source: null };
     }
     const sorted = [...releases, ...entries]
       .map((release) => ({ release, version: parseVersion(release.tag_name) ?? [] }))
-      .toSorted((left, right) => compare(left.version, right.version))
+      .toSorted(compareReleases)
       .map(({ release }) => release);
     const { text, omitted } = renderReleases(sorted);
     const notes = [
@@ -314,7 +505,7 @@ export const describeChanges = async (update: Update, read: Reader): Promise<Des
       ...(omitted.length === 0 ? [] : [`Left out for their size, the notes of: ${summarize(omitted)}.`]),
     ];
     // Where a reader is sent: the releases when any of them was read, and the changelog when it alone was.
-    const source = 0 < releases.length ? 'releases' : (changelog?.name ?? null);
+    const source = 0 < releases.length ? 'releases' : changelog.path;
     return { text, note: notes.length === 0 ? null : notes.join(' '), source };
   } catch (error) {
     const reason = error instanceof Error ? (error.message.trim().split('\n').at(-1) ?? '') : String(error);

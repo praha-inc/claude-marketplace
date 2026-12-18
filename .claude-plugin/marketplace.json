@@ -27,6 +27,10 @@
       "source": "./plugins/pr-creator"
     },
     {
+      "name": "pr-rebaser",
+      "source": "./plugins/pr-rebaser"
+    },
+    {
       "name": "pr-reviewer",
       "source": "./plugins/pr-reviewer"
     }

@@ -36,11 +36,41 @@ export type Update = {
  */
 export type Impact = 'affected' | 'breaking' | 'none' | 'unknown';
 
-/** The names a repository keeps its changelog under, at its root, in the order they are looked for. */
+/** The names a repository keeps a changelog under, in the order they are looked for. */
 export const CHANGELOG_FILES = ['CHANGELOG.md', 'HISTORY.md', 'History.md', 'CHANGES.md'] as const;
 
-/** Where the notes of a dependency were read: the releases of its repository on GitHub, or the changelog at its root. */
-export type NotesSource = 'releases' | (typeof CHANGELOG_FILES)[number];
+/**
+ * A changelog of a repository, as a path from its root: the one at the root, or the one in
+ * the directory of a package where a repository holds several.
+ */
+export type ChangelogPath = (typeof CHANGELOG_FILES)[number] | `${string}/${(typeof CHANGELOG_FILES)[number]}`;
+
+/** Where the notes of a dependency were read: the releases of its repository on GitHub, or its changelog. */
+export type NotesSource = 'releases' | ChangelogPath;
+
+/** Whether a text is the name of a directory and nothing else, so that it stays one part of a path. */
+export const isDirectoryName = (text: string): boolean => {
+  return /^[\w.-]+$/.test(text) && !/^\.+$/.test(text);
+};
+
+/**
+ * Whether a text is the path of a changelog as this plugin reads one: names of directories
+ * and one of the names of a changelog, so that an address made of it leads to a file of
+ * the repository and nowhere else.
+ */
+export const isChangelogPath = (text: unknown): text is ChangelogPath => {
+  if (typeof text !== 'string') {
+    return false;
+  }
+  const segments = text.split('/');
+  const name = segments.pop() ?? '';
+  return (CHANGELOG_FILES as readonly string[]).includes(name) && segments.every((segment) => isDirectoryName(segment));
+};
+
+/** The address of a changelog of a repository on github.com. */
+export const changelogUrl = (repository: string, changelog: ChangelogPath): string => {
+  return `https://github.com/${repository}/blob/HEAD/${changelog}`;
+};
 
 /** `group` holds the updates Renovate puts on one branch. `individual` holds dependencies that were taken out of a group. */
 export type Kind = 'group' | 'individual';

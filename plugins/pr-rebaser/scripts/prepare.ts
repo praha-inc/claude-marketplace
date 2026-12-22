@@ -72,6 +72,9 @@ const claudeArgs = (extra: string): string => {
     throw new Error(`The plugin lies in ${plugin}, a path that cannot be handed to Claude Code.`);
   }
   return [
+    // The action that runs Claude leaves this out once it is told which bots may start it, and
+    // the worktree the skill works in lies under `.claude/`, which no allowed tool covers.
+    '--permission-mode auto',
     `--plugin-dir "${plugin}"`,
     `--allowedTools "${tools.join(',')}"`,
     `--disallowedTools "${DISALLOWED.join(',')}"`,

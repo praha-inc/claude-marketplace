@@ -8,11 +8,13 @@
  *
  * - `task` prints what prepare.ts wrote: the pull request, the commit of its head, the commit
  *   of the base branch to rebase onto, and the files that conflict.
- * - `resolved` takes the commit that is checked out as the resolution. It checks it the way
- *   the job that pushes will, and prints the problems instead of saving when there are any.
- *   The notes are a JSON file in the checkout: `files`, with a `path` and a `resolution` for
- *   each file that conflicted, and `checks`, with a `command` and a `result` for each check
- *   that was run. The file is removed once it is read, so that it is no part of anything.
+ * - `resolved` takes the commit that is checked out as the resolution. It is run in the
+ *   worktree worktree.ts made, where the rebase was done, and not in the checkout of the
+ *   job. It checks the commit the way the job that pushes will, and prints the problems
+ *   instead of saving when there are any. The notes are a JSON file in that worktree:
+ *   `files`, with a `path` and a `resolution` for each file that conflicted, and `checks`,
+ *   with a `command` and a `result` for each check that was run. The file is removed once
+ *   it is read, so that it is no part of anything.
  * - `gave-up` records that the conflict is left to a person. The notes hold a `reason`, and
  *   `checks` as above.
  *
@@ -39,7 +41,7 @@ const readTask = (directory: string): Task => {
   return task;
 };
 
-/** The notes in a file of the checkout, which is removed once they are read. */
+/** The notes in a file of the working tree the script is run in, which is removed once they are read. */
 const readNotes = (root: string, named: string | undefined): Record<string, unknown> => {
   if (named === undefined || named === '') {
     throw new Error(`Name the file that holds the notes. ${USAGE}`);
@@ -47,7 +49,7 @@ const readNotes = (root: string, named: string | undefined): Record<string, unkn
   const file = path.resolve(named);
   const relative = path.relative(root, file);
   if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative) || !existsSync(file)) {
-    throw new Error(`There is no file ${named} in the checkout. Write the notes to a file at its root, and name it.`);
+    throw new Error(`There is no file ${named} in ${root}. Write the notes to a file at the root of the working tree you run this in, and name it.`);
   }
   let notes: unknown;
   try {
@@ -87,12 +89,17 @@ process.exitCode = await main(() => {
       return 0;
     }
     case 'resolved': {
+      // The checkout of the job is not where the rebase is done: the action that runs Claude changed files there.
+      if (git(['rev-parse', '--path-format=absolute', '--git-dir'], root) === git(['rev-parse', '--path-format=absolute', '--git-common-dir'], root)) {
+        throw new Error('This is the checkout of the job, and the rebase is done in a worktree of its own. Make it with worktree.ts, rebase there, and run this there.');
+      }
       const notes = readNotes(root, values.notes);
       if (['rebase-merge', 'rebase-apply'].some((name) => existsSync(git(['rev-parse', '--git-path', name], root)))) {
         throw new Error('A rebase is still going on. Finish it, or abort it and record that you gave up.');
       }
-      if (git(['status', '--porcelain', '--untracked-files=no'], root) !== '') {
-        throw new Error('Files that git tracks have changes that are not committed. A resolution is what is committed: amend the commit they belong to, or restore them.');
+      // A submodule counts when it is at another commit, and not for what running the project left inside it.
+      if (git(['status', '--porcelain', '--untracked-files=no', '--ignore-submodules=dirty'], root) !== '') {
+        throw new Error('Files that git tracks have changes that are not committed. A resolution is what is committed: amend the commit they belong to, or restore them. For a submodule at another commit than the branch names now, run worktree.ts again.');
       }
       const tip = git(['rev-parse', 'HEAD'], root);
       if (tip === task.head) {

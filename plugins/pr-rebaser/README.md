@@ -274,7 +274,7 @@ jobs:
 
       - name: Run Claude
         if: steps.resolve.outputs.run == 'true'
-        uses: anthropics/claude-code-base-action@beta
+        uses: anthropics/claude-code-action/base-action@v1
         env:
           GH_TOKEN: ${{ github.token }}
         with:
@@ -316,7 +316,7 @@ jobs:
 - **The label has to be put on by the App, or by a person.** What the token of GitHub Actions does starts no workflow, so a label another workflow puts on with that token asks for nothing.
 - **`pull_request_target`, not `pull_request`.** GitHub starts no `pull_request` workflow for a pull request that conflicts, so putting the label on one would start nothing. A `pull_request_target` workflow is always the version on the default branch, so a change to it takes effect once it is merged. See [Trust](#trust) for what that trigger means here.
 - **The concurrency group** keeps two runs from choosing at once, and two runs from dealing with the same pull request at once. A group holds one run that waits, and a newer one takes its place: that is harmless here, because the two would do the same. A run for another label must not take the place of one that waits for `rebase`, so it gets a group of its own, named after the run.
-- **`anthropics/claude-code-base-action`, not `anthropics/claude-code-action`.** The latter checks who started the run, and that is your App whenever `select` put the label on. The base action runs for any event and checks nobody: who may start a run is decided by who can merge, turn auto-merge on and label. `claude_code_oauth_token` can be used in place of `anthropic_api_key`.
+- **`anthropics/claude-code-action/base-action`, not `anthropics/claude-code-action` itself.** The latter checks who started the run, and that is your App whenever `select` put the label on. The base action, which is a directory of the same repository, runs for any event and checks nobody: who may start a run is decided by who can merge, turn auto-merge on and label. `claude_code_oauth_token` can be used in place of `anthropic_api_key`. Do not use `anthropics/claude-code-base-action@beta`: that tag is an old version, which does not take `claude_args`, so Claude would start without the plugin and without the tools it is allowed.
 - **`cache-mode: read`** on the resolve job. Code of a pull request runs in that job, and it must not write to the caches other runs restore. It still restores them, so installing is no slower.
 - **`actions/resolve` comes before the setup of your project.** Installing dependencies is the first thing that runs code of the pull request, and `actions/resolve` decides before that whether the pull request is one to resolve. Give the setup steps the same `if` as the step that runs Claude.
 - `allowed-tools` adds to what Claude may run. The plugin allows what the skill needs: `node` for its scripts, `git`, `gh pr view`, and the tools that read and write files. Your package manager is yours to name.

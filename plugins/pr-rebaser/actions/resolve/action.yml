@@ -11,6 +11,11 @@ inputs:
     default: ''
 
 outputs:
+  data:
+    description: >-
+      The directory the result is written to, in the temporary directory of the runner and outside the checkout.
+      Upload it as the artifact the push job reads.
+    value: ${{ steps.prepare.outputs.data }}
   run:
     description: Whether Claude is to be started, as "true" or "false". Nothing of the pull request is installed or run when it is not.
     value: ${{ steps.prepare.outputs.run }}

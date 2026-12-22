@@ -12,8 +12,18 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-/** Where the job that resolves leaves its result, from the root of the checkout. */
-export const DATA_DIRECTORY = path.join('.claude', 'pr-rebaser');
+/**
+ * Where the job that resolves leaves its result: a directory of the runner that lasts as long
+ * as the job, outside the checkout, so that nothing of it is ever a file of the repository.
+ * The step that runs Claude finds it the same way, from what the runner sets for every step.
+ */
+export const dataDirectory = (): string => {
+  const temporary = process.env['RUNNER_TEMP'] ?? '';
+  if (temporary === '') {
+    throw new Error('RUNNER_TEMP is not set, which names the temporary directory of the runner. This script is for a job of GitHub Actions.');
+  }
+  return path.join(temporary, 'pr-rebaser', 'data');
+};
 
 /** The ref the resolved commits are kept under, in the checkout and in the bundle. */
 export const RESOLVED_REF = 'refs/pr-rebaser/resolved';

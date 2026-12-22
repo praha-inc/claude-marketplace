@@ -16,14 +16,15 @@
  * - `gave-up` records that the conflict is left to a person. The notes hold a `reason`, and
  *   `checks` as above.
  *
- * The result goes to the data directory, `.claude/pr-rebaser` at the root of the checkout:
- * `result.json`, and for a resolution `resolved.bundle` with its commits.
+ * The result goes to the data directory, which prepare.ts made in the temporary directory of
+ * the runner, outside the checkout: `result.json`, and for a resolution `resolved.bundle` with
+ * its commits.
  */
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { BUNDLE_FILE, checkNotes, DATA_DIRECTORY, fileNotes, git, isRecord, isTask, main, print, readJson, RESOLVED_REF, writeResult } from './shared.ts';
+import { BUNDLE_FILE, checkNotes, dataDirectory, fileNotes, git, isRecord, isTask, main, print, readJson, RESOLVED_REF, writeResult } from './shared.ts';
 import { verifyResolution } from './verify.ts';
 
 import type { Task } from './shared.ts';
@@ -68,7 +69,7 @@ process.exitCode = await main(() => {
     throw new Error(USAGE);
   }
   const root = git(['rev-parse', '--show-toplevel']);
-  const directory = path.join(root, DATA_DIRECTORY);
+  const directory = dataDirectory();
   const task = readTask(directory);
   const bundle = path.join(directory, BUNDLE_FILE);
 

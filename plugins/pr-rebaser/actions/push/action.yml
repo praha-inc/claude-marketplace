@@ -8,15 +8,6 @@ inputs:
   private-key:
     description: A private key of that App.
     required: true
-  pull-request:
-    description: The number of the pull request, the output "conflict" of actions/rebase.
-    required: true
-  head:
-    description: The commit of its head, the output "conflict-head" of actions/rebase.
-    required: true
-  base:
-    description: The commit of its base branch, the output "conflict-base" of actions/rebase.
-    required: true
   auto-merge-after-resolve:
     description: >-
       What becomes of auto-merge on a pull request whose conflict was resolved: "keep" leaves it on, so that
@@ -25,7 +16,7 @@ inputs:
     required: false
     default: keep
   label:
-    description: The label that asks for a pull request to be rebased, as actions/rebase was given it. It is removed once the conflict was dealt with.
+    description: The label that asks for a pull request to be rebased, as actions/rebase was given it. It is put on again when the pull request was pushed to while its conflict was resolved.
     required: false
     default: rebase
   artifact:
@@ -67,17 +58,15 @@ runs:
         SCRIPTS: ${{ github.action_path }}/../../scripts
       run: node "${SCRIPTS}/app-token.ts"
 
-    # In a repository of its own, so that nothing a step of the job left in the workspace has a part in it,
-    # and git asks the GitHub CLI for the token of the App, which is written to no file.
+    # Which pull request it is about is read from the event. In a repository of its own, so that nothing a
+    # step of the job left in the workspace has a part in it, and git asks the GitHub CLI for the token of
+    # the App, which is written to no file.
     - name: Push
       shell: bash
       env:
         GH_TOKEN: ${{ steps.token.outputs.token }}
         GIT_USER_NAME: ${{ steps.token.outputs.name }}
         GIT_USER_EMAIL: ${{ steps.token.outputs.email }}
-        PULL_REQUEST: ${{ inputs.pull-request }}
-        HEAD: ${{ inputs.head }}
-        BASE: ${{ inputs.base }}
         AUTO_MERGE: ${{ inputs.auto-merge-after-resolve }}
         LABEL: ${{ inputs.label }}
         SCRIPTS: ${{ github.action_path }}/../../scripts

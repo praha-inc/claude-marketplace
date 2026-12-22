@@ -5,12 +5,13 @@
  *
  * Usage: node prepare.ts [--allowed-tools <tools>]
  *
- * The environment names what `actions/rebase` chose, so that nothing of it is part of a command:
+ * Which pull request it is about is read from the event that started the workflow: the one
+ * the label was put on, whose head the job has checked out. The commit of its base branch to
+ * rebase onto is read from GitHub. The environment holds the rest:
  *
- * - `PULL_REQUEST`: the number of the pull request.
- * - `HEAD`: the commit of its head, which the job has checked out.
- * - `BASE`: the commit of its base branch to rebase onto.
  * - `GH_TOKEN`: the token of the job, which only reads.
+ * - `GITHUB_REPOSITORY`: the repository, as `owner/name`.
+ * - `GITHUB_EVENT_PATH`: the file of the event.
  *
  * The outputs are `run` (`true` or `false`), `reason` when Claude is not started, and for a
  * run `prompt` and `claude-args`. What is decided here without Claude is written to the data
@@ -20,7 +21,7 @@ import { mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { at, COMMIT, DATA_DIRECTORY, git, isGithubFile, main, MAX_CONFLICTED_FILES, mechanicalMerge, print, query, repositoryOf, run, setEnvironment, setOutput, textAt, writeJson, writeResult } from './shared.ts';
+import { at, COMMIT, DATA_DIRECTORY, eventPullRequest, git, isGithubFile, main, MAX_CONFLICTED_FILES, mechanicalMerge, print, query, repositoryOf, run, setEnvironment, setOutput, shownPath, textAt, writeJson, writeResult } from './shared.ts';
 
 import type { Task } from './shared.ts';
 
@@ -82,12 +83,7 @@ process.exitCode = await main(() => {
   if (0 < positionals.length) {
     throw new Error('Usage: node prepare.ts [--allowed-tools <tools>]');
   }
-  const number = Number(process.env['PULL_REQUEST'] ?? '');
-  const head = process.env['HEAD'] ?? '';
-  const base = process.env['BASE'] ?? '';
-  if (!Number.isInteger(number) || number <= 0 || !COMMIT.test(head) || !COMMIT.test(base)) {
-    throw new Error('Give the action what actions/rebase chose: `pull-request`, a number, and `head` and `base`, two commits.');
-  }
+  const { number, head } = eventPullRequest();
   const args = claudeArgs(values['allowed-tools']);
   const repository = repositoryOf();
   const root = git(['rev-parse', '--show-toplevel']);
@@ -101,7 +97,7 @@ process.exitCode = await main(() => {
     print({ run: false, reason });
     return 0;
   };
-  /** Nothing is tried and nothing is recorded: the next run looks at the pull request again. */
+  /** Nothing is tried and nothing is recorded: the pull request is looked at again in another run. */
   const stale = (reason: string): number => {
     writeResult(directory, { status: 'stale', reason });
     return stop(reason);
@@ -113,20 +109,22 @@ process.exitCode = await main(() => {
   // write to the repository, and this job holds the credentials of Claude.
   if (at(pullRequest, 'isCrossRepository') !== false) {
     writeResult(directory, { status: 'stale', reason: `#${number} comes from a fork.` });
-    throw new Error(`#${number} comes from a fork, or GitHub did not say where it comes from. This plugin resolves no conflict of a fork: actions/rebase chooses none, so check what the workflow passes on.`);
+    throw new Error(`#${number} comes from a fork, or GitHub did not say where it comes from. This plugin resolves no conflict of a fork: actions/rebase leaves them alone, so check the conditions of the jobs.`);
   }
+  // Nothing is recorded for a workflow that checks out something else: the job that pushes
+  // then records that the conflict was given up, and no run tries the same again.
   if (git(['rev-parse', 'HEAD'], root) !== head) {
-    writeResult(directory, { status: 'stale', reason: 'The job has another commit checked out than the head of the pull request.' });
-    throw new Error(`The job has another commit checked out than ${head}, the head actions/rebase chose. Check it out with \`ref\` of actions/checkout.`);
+    throw new Error(`The job has another commit checked out than ${head}, the head of #${number} when the label was put on. Check it out with \`ref: \${{ github.event.pull_request.head.sha }}\` of actions/checkout.`);
   }
   if (textAt(pullRequest, 'state') !== 'OPEN') {
     return stale(`#${number} is not open any more.`);
   }
   if (textAt(pullRequest, 'headRefOid') !== head) {
-    return stale(`#${number} was pushed to since it was chosen.`);
+    return stale(`#${number} was pushed to since the label was put on.`);
   }
-  if (textAt(pullRequest, 'baseRef', 'target', 'oid') !== base) {
-    return stale(`The base branch of #${number} moved since it was chosen.`);
+  const base = textAt(pullRequest, 'baseRef', 'target', 'oid');
+  if (!COMMIT.test(base)) {
+    return stale(`The base branch of #${number} is gone.`);
   }
 
   if (git(['rev-parse', '--is-shallow-repository'], root) === 'true') {
@@ -144,7 +142,7 @@ process.exitCode = await main(() => {
   const github = merged.conflicts.filter((file) => isGithubFile(file));
   if (0 < github.length) {
     // In Japanese: the reason goes into the comment on the pull request.
-    const reason = `\`.github/\` 配下のファイルがコンフリクトしています（${github.map((file) => `\`${file}\``).join('、')}）。ワークフローは push された時点で動くため、CI では解消しません。`;
+    const reason = `\`.github/\` 配下のファイルがコンフリクトしています（${github.map((file) => `\`${shownPath(file)}\``).join('、')}）。ワークフローは push された時点で動くため、CI では解消しません。`;
     writeResult(directory, { status: 'gave-up', reason, checks: [] });
     return stop('Files under .github/ conflict, which is left to a person.');
   }

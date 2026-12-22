@@ -1,103 +1,38 @@
 /**
- * Moves the pull requests of a repository on: the ones that carry the label that asks for a
- * rebase, and the oldest one that waits to merge into the default branch. It is what
- * `actions/rebase` runs. queue.ts decides, and this script asks GitHub and does what was
- * decided.
+ * Rebases the one pull request the label was put on, whoever put it on: a person, or
+ * `actions/select` for the pull request whose turn it is. It is what `actions/rebase` runs,
+ * in the run the label starts.
  *
- * Usage: node rebase.ts [--label <name>] [--dry-run]
+ * Usage: node rebase.ts [--label <name>]
  *
- * The environment holds the tokens, so that neither is part of a command:
+ * Which pull request it is about is read from the event that started the workflow. The
+ * environment holds the tokens, so that neither is part of a command:
  *
  * - `GH_TOKEN`: the token of the job, which only reads.
- * - `APP_TOKEN`: a token of the GitHub App, which rebases the branches, comments and removes
- *   the label. A branch the token of the job updated would not have its checks run.
+ * - `APP_TOKEN`: a token of the GitHub App, which removes the label, rebases the branch and
+ *   comments. A branch the token of the job updated would not have its checks run.
  * - `GITHUB_REPOSITORY`: the repository, as `owner/name`.
+ * - `GITHUB_EVENT_PATH`: the file of the event.
  *
- * A rebase is asked of GitHub, which does it on its side: nothing is checked out, and no
- * code of the repository runs. The step gets the outputs `result`, `pull-request`,
- * `conflict`, `conflict-head` and `conflict-base`.
+ * The rebase is asked of GitHub, which does it on its side: nothing is checked out, and no
+ * code of the repository runs. The step gets the outputs `result`, and `conflict`, which is
+ * `true` when the pull request conflicts and the jobs that resolve are to deal with it.
+ *
+ * The label is the request, and this script takes it off before anything else: a run takes
+ * a request on by removing its label. So a label never stays behind when a run ends early,
+ * and a pull request without the label was taken on by another run.
+ *
+ * A label a person put on asks whatever was recorded on the pull request before. One the
+ * GitHub App put on does not: `actions/select` chooses no head with a record, and a record
+ * that was left since, by a run that was still going, stands.
  */
 import { parseArgs } from 'node:util';
 
-import { decide, summaryOf } from './queue.ts';
-import { addSummary, at, gaveUpMarker, gh, graphql, isRecord, listAt, main, MARKER_COMMENTS, MAX_PULL_REQUESTS, MERGEABLE_ATTEMPTS, MERGEABLE_WAIT, print, query, repositoryOf, setOutput, sleep, textAt, warning } from './shared.ts';
+import { behindBy, recorded, refresh } from './pull-request.ts';
+import { carries, STATES, tableOf } from './queue.ts';
+import { addSummary, errorMessage, eventPullRequest, gh, graphql, main, print, refusedMarker, repositoryOf, sameLabel, setOutput, takeLabel, warning } from './shared.ts';
 
-import type { Api, Options, PullRequest } from './queue.ts';
-
-const FIELDS = `
-  id
-  number
-  url
-  title
-  state
-  isDraft
-  isCrossRepository
-  baseRefName
-  baseRef { target { oid } }
-  headRefName
-  headRefOid
-  mergeable
-  reviewDecision
-  autoMergeRequest { enabledAt }
-  labels(first: 100) { nodes { name } }
-`;
-
-const LIST = `
-  query($owner: String!, $name: String!, $after: String) {
-    repository(owner: $owner, name: $name) {
-      defaultBranchRef { name }
-      pullRequests(states: OPEN, first: 100, after: $after, orderBy: { field: CREATED_AT, direction: ASC }) {
-        pageInfo { hasNextPage endCursor }
-        nodes { ${FIELDS} }
-      }
-    }
-  }
-`;
-
-const ONE = `
-  query($owner: String!, $name: String!, $number: Int!) {
-    repository(owner: $owner, name: $name) {
-      pullRequest(number: $number) { ${FIELDS} }
-    }
-  }
-`;
-
-/** The checks of the head of a pull request. `required` is left out of the query when the token may not ask for it. */
-const checksQuery = (required: boolean): string => `
-  query($owner: String!, $name: String!, $number: Int!, $after: String) {
-    repository(owner: $owner, name: $name) {
-      pullRequest(number: $number) {
-        commits(last: 1) {
-          nodes {
-            commit {
-              oid
-              statusCheckRollup {
-                contexts(first: 100, after: $after) {
-                  pageInfo { hasNextPage endCursor }
-                  nodes {
-                    __typename
-                    ... on CheckRun { name conclusion ${required ? 'isRequired(pullRequestNumber: $number)' : ''} }
-                    ... on StatusContext { context state ${required ? 'isRequired(pullRequestNumber: $number)' : ''} }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-`;
-
-const COMMENTS = `
-  query($owner: String!, $name: String!, $number: Int!) {
-    repository(owner: $owner, name: $name) {
-      pullRequest(number: $number) {
-        comments(last: ${MARKER_COMMENTS}) { nodes { body } }
-      }
-    }
-  }
-`;
+import type { PullRequest } from './queue.ts';
 
 const REBASE = `
   mutation($id: ID!, $head: GitObjectID!) {
@@ -107,202 +42,152 @@ const REBASE = `
   }
 `;
 
-/** The conclusions of a check run, and the states of a status, that keep a pull request from merging until someone acts. */
-const FAILED_CONCLUSIONS = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE']);
-const FAILED_STATES = new Set(['FAILURE', 'ERROR']);
+/** What became of the pull request. */
+type Moved
+  = | { kind: 'current'; pullRequest: PullRequest }
+    | { kind: 'rebased'; pullRequest: PullRequest }
+    | { kind: 'conflict'; pullRequest: PullRequest }
+    | { kind: 'skipped'; reason: string }
+    | { kind: 'refused'; pullRequest: PullRequest; message: string };
 
-const oneOf = <T extends string>(value: unknown, known: readonly T[], otherwise: T): T => {
-  return known.includes(value as T) ? (value as T) : otherwise;
-};
-
-const toPullRequest = (node: unknown): PullRequest | null => {
-  if (!isRecord(node) || typeof node['number'] !== 'number' || typeof node['id'] !== 'string') {
-    return null;
-  }
-  const review = node['reviewDecision'];
-  const enabledAt = at(node, 'autoMergeRequest', 'enabledAt');
-  const base = at(node, 'baseRef', 'target', 'oid');
-  return {
-    id: node['id'],
-    number: node['number'],
-    url: textAt(node, 'url'),
-    title: textAt(node, 'title'),
-    state: oneOf(node['state'], ['OPEN', 'CLOSED', 'MERGED'] as const, 'CLOSED'),
-    isDraft: node['isDraft'] === true,
-    // A pull request that does not say where its branch is counts as one of a fork, and is left alone.
-    isCrossRepository: node['isCrossRepository'] !== false,
-    baseRefName: textAt(node, 'baseRefName'),
-    baseOid: typeof base === 'string' ? base : null,
-    headRefName: textAt(node, 'headRefName'),
-    headRefOid: textAt(node, 'headRefOid'),
-    mergeable: oneOf(node['mergeable'], ['MERGEABLE', 'CONFLICTING', 'UNKNOWN'] as const, 'UNKNOWN'),
-    reviewDecision: review === 'APPROVED' || review === 'CHANGES_REQUESTED' || review === 'REVIEW_REQUIRED' ? review : null,
-    autoMergeEnabledAt: typeof enabledAt === 'string' ? enabledAt : null,
-    labels: listAt(node, 'labels', 'nodes').map((label) => textAt(label, 'name')).filter((name) => name !== ''),
-  };
-};
-
-/** The open pull requests of the repository that a run can have to do with, and the name of the default branch. */
-const readPullRequests = (owner: string, name: string, label: string): { defaultBranch: string; pullRequests: PullRequest[] } => {
-  const found: PullRequest[] = [];
-  let defaultBranch = '';
-  let after: string | null = null;
-  for (;;) {
-    const data = query(LIST, { owner, name, after });
-    defaultBranch = textAt(data, 'repository', 'defaultBranchRef', 'name');
-    for (const node of listAt(data, 'repository', 'pullRequests', 'nodes')) {
-      const pullRequest = toPullRequest(node);
-      if (pullRequest !== null && (pullRequest.autoMergeEnabledAt !== null || (label !== '' && pullRequest.labels.includes(label)))) {
-        found.push(pullRequest);
-      }
-    }
-    const next = at(data, 'repository', 'pullRequests', 'pageInfo', 'hasNextPage') === true
-      ? textAt(data, 'repository', 'pullRequests', 'pageInfo', 'endCursor')
-      : '';
-    if (next === '') {
-      break;
-    }
-    if (MAX_PULL_REQUESTS <= found.length) {
-      warning(`More than ${MAX_PULL_REQUESTS} open pull requests wait or carry the label. The run goes on with the first ${MAX_PULL_REQUESTS}.`);
-      break;
-    }
-    after = next;
-  }
-  if (defaultBranch === '') {
-    throw new Error('GitHub named no default branch for the repository.');
-  }
-  return { defaultBranch, pullRequests: found.slice(0, MAX_PULL_REQUESTS) };
-};
-
-const api = (owner: string, name: string, appToken: string): Api => {
-  /** Whether the token of the job may ask which checks are required. Asked once, and remembered. */
-  let requiredKnown = true;
-
-  const readChecks = (pullRequest: PullRequest, required: boolean): { name: string; failed: boolean; required: boolean }[] | null => {
-    const checks: { name: string; failed: boolean; required: boolean }[] = [];
-    let after: string | null = null;
-    for (;;) {
-      const answer = graphql(checksQuery(required), { owner, name, number: pullRequest.number, after });
-      if (0 < answer.errors.length || answer.data === null) {
-        if (required) {
-          return null;
-        }
-        throw new Error(`GitHub did not name the checks of #${pullRequest.number}: ${answer.errors.join(' / ') || 'no data'}`);
-      }
-      const [node] = listAt(answer.data, 'repository', 'pullRequest', 'commits', 'nodes');
-      const commit = at(node, 'commit');
-      // The checks of another commit than the one that was judged say nothing about it.
-      if (textAt(commit, 'oid') !== pullRequest.headRefOid) {
-        return checks;
-      }
-      for (const context of listAt(commit, 'statusCheckRollup', 'contexts', 'nodes')) {
-        const isRun = textAt(context, '__typename') === 'CheckRun';
-        checks.push({
-          name: textAt(context, isRun ? 'name' : 'context'),
-          failed: isRun ? FAILED_CONCLUSIONS.has(textAt(context, 'conclusion')) : FAILED_STATES.has(textAt(context, 'state')),
-          required: at(context, 'isRequired') === true,
-        });
-      }
-      const next = at(commit, 'statusCheckRollup', 'contexts', 'pageInfo', 'hasNextPage') === true
-        ? textAt(commit, 'statusCheckRollup', 'contexts', 'pageInfo', 'endCursor')
-        : '';
-      if (next === '') {
-        return checks;
-      }
-      after = next;
-    }
-  };
-
-  const refreshOnce = (number: number): PullRequest | null => {
-    return toPullRequest(at(query(ONE, { owner, name, number }), 'repository', 'pullRequest'));
-  };
-
-  return {
-    refresh: (number) => {
-      let pullRequest = refreshOnce(number);
-      // GitHub works out whether a pull request conflicts when it is asked, and answers before it knows.
-      for (let attempt = 1; attempt < MERGEABLE_ATTEMPTS && pullRequest?.state === 'OPEN' && pullRequest.mergeable === 'UNKNOWN'; attempt += 1) {
-        sleep(MERGEABLE_WAIT);
-        pullRequest = refreshOnce(number);
-      }
-      return pullRequest;
-    },
-    behindBy: (base, head) => {
-      const behind = Number(gh(['api', `repos/${owner}/${name}/compare/${base}...${head}`, '--jq', '.behind_by']));
-      if (!Number.isInteger(behind)) {
-        throw new TypeError(`GitHub did not say how far ${head} is behind ${base}.`);
-      }
-      return behind;
-    },
-    failedChecks: (pullRequest) => {
-      let checks = requiredKnown ? readChecks(pullRequest, true) : null;
-      if (checks === null) {
-        if (requiredKnown) {
-          warning('GitHub did not say which checks are required, so every check counts.');
-          requiredKnown = false;
-        }
-        checks = readChecks(pullRequest, false) ?? [];
-      }
-      // Where the base branch requires none, all of them count.
-      const counted = checks.some((check) => check.required) ? checks.filter((check) => check.required) : checks;
-      return [...new Set(counted.filter((check) => check.failed).map((check) => check.name))];
-    },
-    gaveUp: (pullRequest) => {
-      const data = query(COMMENTS, { owner, name, number: pullRequest.number });
-      const marker = gaveUpMarker(pullRequest.headRefOid);
-      return listAt(data, 'repository', 'pullRequest', 'comments', 'nodes').some((comment) => textAt(comment, 'body').includes(marker));
-    },
-    rebase: (pullRequest) => {
-      const answer = graphql(REBASE, { id: pullRequest.id, head: pullRequest.headRefOid }, appToken);
-      return answer.errors.length === 0 ? { ok: true } : { ok: false, message: answer.errors.join('\n') };
-    },
-    removeLabel: (number, label) => {
-      // A label that is gone already is what was wanted.
-      if (refreshOnce(number)?.labels.includes(label) === true) {
-        gh(['api', '--method', 'DELETE', `repos/${owner}/${name}/issues/${number}/labels/${encodeURIComponent(label)}`, '--silent'], { token: appToken });
-      }
-    },
-    comment: (number, body) => {
-      gh(['api', '--method', 'POST', `repos/${owner}/${name}/issues/${number}/comments`, '--input', '-', '--silent'], { input: JSON.stringify({ body }), token: appToken });
-    },
-  };
-};
+/** The comment that says GitHub refused. It is Japanese, like everything this plugin writes for people to read on GitHub. */
+const refusedComment = (pullRequest: PullRequest, label: string, message: string): string => [
+  `ベースブランチ（\`${pullRequest.baseRefName}\`）への rebase を GitHub に依頼しましたが、できませんでした。GitHub の応答は次のとおりです。`,
+  '',
+  ...message.split('\n').map((line) => `> ${line}`),
+  '',
+  `手元で \`/pr-rebaser:rebase\` を使うか、原因を取り除いてから \`${label}\` ラベルを貼ってください。新しいコミットが push されるまで、CI がこの PR を自分から rebase することはありません。`,
+  '',
+  refusedMarker(pullRequest.headRefOid),
+].join('\n');
 
 process.exitCode = await main(() => {
   const { values, positionals } = parseArgs({
-    options: {
-      'label': { type: 'string', default: 'rebase' },
-      'dry-run': { type: 'boolean', default: false },
-    },
+    options: { label: { type: 'string', default: 'rebase' } },
     allowPositionals: true,
   });
-  if (0 < positionals.length) {
-    throw new Error('Usage: node rebase.ts [--label <name>] [--dry-run]');
-  }
   const label = values.label.trim();
-  const dryRun = values['dry-run'];
+  if (0 < positionals.length || label === '') {
+    throw new Error('Usage: node rebase.ts [--label <name>]');
+  }
   const appToken = process.env['APP_TOKEN'] ?? '';
-  if (appToken === '' && !dryRun) {
+  if (appToken === '') {
     throw new Error('APP_TOKEN holds no token of the GitHub App, and the token of the job must not rebase a branch: its checks would not run.');
   }
-  const { owner, name } = repositoryOf();
-  const { defaultBranch, pullRequests } = readPullRequests(owner, name, label);
-  const options: Options = { defaultBranch, label, dryRun };
-  const outcome = decide(api(owner, name, appToken), pullRequests, options);
+  const repository = repositoryOf();
+  const event = eventPullRequest();
+  const { number } = event;
 
-  setOutput('result', outcome.result);
-  setOutput('pull-request', outcome.pullRequest === null ? '' : String(outcome.pullRequest));
-  setOutput('conflict', outcome.conflict === null ? '' : String(outcome.conflict.number));
-  setOutput('conflict-head', outcome.conflict?.head ?? '');
-  setOutput('conflict-base', outcome.conflict?.base ?? '');
-  addSummary(summaryOf(outcome, options));
-  for (const text of outcome.warnings) {
-    warning(text);
+  /**
+   * Takes the request on: reads the pull request, and takes the label off it. Returns why
+   * there is nothing to do when the pull request is none to deal with, or carries no label.
+   */
+  const claim = (): PullRequest | string => {
+    const pullRequest = refresh(repository, number);
+    if (pullRequest === null || pullRequest.state !== 'OPEN') {
+      return `#${number} は open ではありません。`;
+    }
+    if (pullRequest.isCrossRepository) {
+      return `#${number} はフォークからの PR なので扱いません。ラベルはそのままです。`;
+    }
+    if (!carries(pullRequest, label)) {
+      return `#${number} に \`${label}\` ラベルがもう付いていません。依頼は別の実行が引き受けています。`;
+    }
+    try {
+      takeLabel(repository.full, number, label, appToken);
+    } catch (error) {
+      warning(`The label "${label}" could not be removed from #${number}: ${errorMessage(error)}`);
+    }
+    return pullRequest;
+  };
+
+  /** A pull request that conflicts is handed on, unless the App asked and its conflict was given up before. */
+  const conflict = (pullRequest: PullRequest): Moved => {
+    return event.byBot && recorded(repository, pullRequest, 'gave-up')
+      ? { kind: 'skipped', reason: `#${number} はコンフリクトしていますが、この HEAD の解消はあきらめた記録があります。人の対応を待ちます。` }
+      : { kind: 'conflict', pullRequest };
+  };
+
+  /**
+   * Moves the pull request onto its base branch when nothing stands in the way. When its head
+   * moved while GitHub was asked, someone pushed, and it is read and judged once more.
+   */
+  const move = (pullRequest: PullRequest, again = true): Moved => {
+    if (pullRequest.baseOid === null) {
+      return { kind: 'skipped', reason: `#${number} のベースブランチがありません。` };
+    }
+    if (behindBy(repository, pullRequest.baseOid, pullRequest.headRefOid) === 0) {
+      return { kind: 'current', pullRequest };
+    }
+    if (pullRequest.mergeable === 'CONFLICTING') {
+      return conflict(pullRequest);
+    }
+    if (event.byBot && recorded(repository, pullRequest, 'refused')) {
+      return { kind: 'skipped', reason: `#${number} のこの HEAD は、rebase できなかった記録があります。人の対応を待ちます。` };
+    }
+    const answer = graphql(REBASE, { id: pullRequest.id, head: pullRequest.headRefOid }, appToken);
+    if (answer.errors.length === 0) {
+      return { kind: 'rebased', pullRequest };
+    }
+    // Why GitHub refused is read from the pull request, not from the words of the refusal.
+    const fresh = refresh(repository, number);
+    if (fresh === null || fresh.state !== 'OPEN') {
+      return { kind: 'skipped', reason: `#${number} は open でなくなりました。` };
+    }
+    if (fresh.headRefOid !== pullRequest.headRefOid && again) {
+      return move(fresh, false);
+    }
+    if (fresh.mergeable === 'CONFLICTING' && fresh.baseOid !== null) {
+      return conflict(fresh);
+    }
+    return { kind: 'refused', pullRequest: fresh, message: answer.errors.join('\n') };
+  };
+
+  // The workflow starts for every label, and its condition lets only this one through. Checked again here.
+  const run = (): Moved => {
+    if (event.action === 'labeled' && !sameLabel(event.label, label)) {
+      return { kind: 'skipped', reason: `付けられたラベルは \`${label}\` ではありません。` };
+    }
+    const claimed = claim();
+    return typeof claimed === 'string' ? { kind: 'skipped', reason: claimed } : move(claimed);
+  };
+  const moved = run();
+
+  const report = (state: string, action: string): void => {
+    const lines = 'pullRequest' in moved
+      ? tableOf([{ number, title: moved.pullRequest.title, url: moved.pullRequest.url, state, action }])
+      : [action];
+    addSummary(['## pr-rebaser', '', ...lines, ''].join('\n'));
+  };
+
+  setOutput('result', moved.kind);
+  setOutput('conflict', moved.kind === 'conflict' ? 'true' : 'false');
+  print({ pullRequest: number, result: moved.kind, ...('reason' in moved ? { reason: moved.reason } : {}) });
+  switch (moved.kind) {
+    case 'current': {
+      report(STATES.current, 'すでに最新です。');
+      return 0;
+    }
+    case 'rebased': {
+      report(STATES.behind, 'rebase しました。');
+      return 0;
+    }
+    case 'conflict': {
+      report(STATES.conflict, 'この実行の後のジョブで、コンフリクトを解消します。');
+      return 0;
+    }
+    case 'skipped': {
+      report('', moved.reason);
+      return 0;
+    }
+    case 'refused': {
+      gh(['api', '--method', 'POST', `repos/${repository.full}/issues/${number}/comments`, '--input', '-', '--silent'], {
+        input: JSON.stringify({ body: refusedComment(moved.pullRequest, label, moved.message) }),
+        token: appToken,
+      });
+      report(STATES.behind, 'rebase できませんでした。理由をコメントしました。');
+      process.stderr.write(`#${number} could not be rebased: ${moved.message}\n`);
+      return 1;
+    }
   }
-  print({ result: outcome.result, pullRequest: outcome.pullRequest, conflict: outcome.conflict, requested: outcome.requested, queue: outcome.queue });
-  if (outcome.failed) {
-    process.stderr.write('Every rebase that was tried was refused. See the warnings for what GitHub answered.\n');
-    return 1;
-  }
-  return 0;
 });

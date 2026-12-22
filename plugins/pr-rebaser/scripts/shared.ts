@@ -43,6 +43,12 @@ export const COMMIT = /^[0-9a-f]{40}$/;
  */
 export const gaveUpMarker = (head: string): string => `<!-- pr-rebaser:gave-up:${head} -->`;
 
+/**
+ * The record that GitHub refused to rebase one head of a pull request, for another reason
+ * than a conflict. A later run does not choose that head again.
+ */
+export const refusedMarker = (head: string): string => `<!-- pr-rebaser:refused:${head} -->`;
+
 export const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 };
@@ -102,7 +108,7 @@ export const gitRaw = (args: string[], cwd?: string): string => {
 /** The environment of a command that acts as someone else than the job: with that token in place of the one of the job. */
 export const withToken = (token: string): NodeJS.ProcessEnv => ({ ...process.env, GH_TOKEN: token });
 
-export const gh = (args: string[], options: { input?: string; token?: string } = {}): string => {
+export const gh = (args: string[], options: { input?: string | undefined; token?: string | undefined } = {}): string => {
   return checked('gh', args, { input: options.input, env: options.token === undefined ? undefined : withToken(options.token) }).trim();
 };
 
@@ -177,6 +183,67 @@ export const repositoryOf = (): { owner: string; name: string; full: string } =>
   return { owner, name, full };
 };
 
+/** Whether two names are the same label. GitHub tells labels apart without regard to case. */
+export const sameLabel = (first: string, second: string): boolean => first.toLowerCase() === second.toLowerCase();
+
+/** What the event that started the workflow says about the pull request it is about. */
+export type EventPullRequest = {
+  number: number;
+  /** The head the pull request had when the event came about. */
+  head: string;
+  /** What happened to the pull request, such as `labeled`. */
+  action: string;
+  /** The label that was put on, for `labeled`. */
+  label: string;
+  /** Whether a bot did it, such as the GitHub App of this plugin, and not a person. */
+  byBot: boolean;
+};
+
+/**
+ * The pull request the event that started the workflow is about. Which pull request a run
+ * rebases, resolves and pushes to is read here, in each job anew: the event is the same for
+ * every job of a run, and no job can change it for another.
+ */
+export const eventPullRequest = (): EventPullRequest => {
+  const file = process.env['GITHUB_EVENT_PATH'] ?? '';
+  let event: unknown;
+  try {
+    event = file === '' ? undefined : JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    event = undefined;
+  }
+  const number = at(event, 'pull_request', 'number');
+  const head = textAt(event, 'pull_request', 'head', 'sha');
+  if (typeof number !== 'number' || !Number.isInteger(number) || number <= 0 || !COMMIT.test(head)) {
+    throw new Error('The event that started the workflow names no pull request. This action is for a job that starts when the label is put on a pull request: `pull_request_target` with the type `labeled`.');
+  }
+  return { number, head, action: textAt(event, 'action'), label: textAt(event, 'label', 'name'), byBot: textAt(event, 'sender', 'type') === 'Bot' };
+};
+
+/**
+ * Puts the label on a pull request, which starts the run that rebases it. It has to be done
+ * with a token of the GitHub App: what the token of a job does starts no workflow. A pull
+ * request that carries the label already has it taken off first, because a label that is on
+ * starts nothing when it is put on again. The run takes the label off as soon as it begins,
+ * so one that is still on belongs to a run that has not begun, or never did.
+ */
+export const putLabel = (repository: string, number: number, label: string, carried: boolean, token?: string): void => {
+  const labels = `repos/${repository}/issues/${number}/labels`;
+  if (carried) {
+    // The run it started may have taken it off since the pull request was read: then it is off, which is what was wanted.
+    run('gh', ['api', '--method', 'DELETE', `${labels}/${encodeURIComponent(label)}`, '--silent'], { env: token === undefined ? undefined : withToken(token) });
+  }
+  const now = gh(['api', '--method', 'POST', labels, '--input', '-', '--jq', '.[].name'], { input: JSON.stringify({ labels: [label] }), token });
+  if (!now.split('\n').some((name) => sameLabel(name, label))) {
+    throw new Error(`GitHub did not put the label "${label}" on #${number}. Create the label in the repository.`);
+  }
+};
+
+/** Takes the label off a pull request. */
+export const takeLabel = (repository: string, number: number, label: string, token?: string): void => {
+  gh(['api', '--method', 'DELETE', `repos/${repository}/issues/${number}/labels/${encodeURIComponent(label)}`, '--silent'], { token });
+};
+
 export const sleep = (milliseconds: number): void => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 };
@@ -230,7 +297,7 @@ export const readJson = (file: string): unknown => {
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined;
 };
 
-/** What the job that resolves is asked to do, written by prepare.ts for the skill and for result.ts. */
+/** What the job that resolves is asked to do, written by prepare.ts for the skill, for result.ts and for the job that pushes. */
 export type Task = {
   tool: 'pr-rebaser';
   repository: string;
@@ -252,6 +319,17 @@ export const isTask = (value: unknown): value is Task => {
     && typeof value['base'] === 'string' && COMMIT.test(value['base'])
     && Array.isArray(value['conflicts'])
     && value['conflicts'].every((file) => typeof file === 'string');
+};
+
+/** The task in a data directory, or null when it holds none that can be read. */
+export const readTask = (directory: string): Task | null => {
+  let value: unknown;
+  try {
+    value = readJson(path.join(directory, 'task.json'));
+  } catch {
+    return null;
+  }
+  return isTask(value) ? value : null;
 };
 
 /** One check the resolution was tried with, in the words of whoever ran it. */
@@ -342,6 +420,17 @@ export const mechanicalMerge = (base: string, head: string, cwd?: string): Mecha
     throw new Error(`git named no tree for the merge of ${head} into ${base}.`);
   }
   return { tree, conflicts: [...new Set(files.filter((file) => file !== ''))].toSorted() };
+};
+
+/**
+ * The name of a file as a comment on a pull request may show it between backticks. A name is
+ * whatever a commit says, and one of a resolution was written by a job that ran code of the
+ * dependencies: nothing in it may end the code it is shown as, start a line, or be read as a
+ * marker of this plugin.
+ */
+export const shownPath = (file: string): string => {
+  const cut = file.length <= 200 ? file : `${file.slice(0, 200)}…`;
+  return cut.replaceAll(/\p{Cc}/gu, '?').replaceAll('`', '\'').replaceAll('<!--', '&lt;!--').replaceAll('-->', '--&gt;');
 };
 
 /** Whether a file belongs to what GitHub runs or reads on its own: the workflows and everything beside them. */

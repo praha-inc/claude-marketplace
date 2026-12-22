@@ -141,6 +141,7 @@ The scripts are in `${CLAUDE_SKILL_DIR}/../../scripts/`.
 
 What is different here:
 
+- **You work in a git worktree that a script makes**, not in the checkout of the job.
 - **You push nothing, and you change nothing on GitHub.** The job holds a token that only reads. You leave a result with `result.ts`, and the job that pushes checks it and acts on it.
 - **Only the files that conflict may end up different.** Every other file must be exactly what git merges on its own. The job that pushes compares, and throws the whole resolution away when anything else differs. So when a check can only pass with a change to another file, you do not make that change: you give up.
 - **The checks are always run.** A resolution that was not checked is not recorded as one.
@@ -154,11 +155,23 @@ What is different here:
 node "${CLAUDE_SKILL_DIR}/../../scripts/result.ts" task
 ```
 
-It prints the pull request, the commit of its `head` (which is checked out), the commit `base` to rebase onto, and `conflicts`: the files that conflict when the head is merged as a whole. An empty list means that only a commit in between conflicts, and that every file must end up as git merges it on its own.
+It prints the pull request, the commit of its `head`, the commit `base` to rebase onto, and `conflicts`: the files that conflict when the head is merged as a whole. An empty list means that only a commit in between conflicts, and that every file must end up as git merges it on its own.
 
 Read what the pull request is for: `gh pr view <pullRequest> --json title,body,commits`.
 
-### 2. Rebase and resolve
+### 2. Make the worktree
+
+```sh
+node "${CLAUDE_SKILL_DIR}/../../scripts/worktree.ts"
+```
+
+It prints the `worktree`, a git worktree at the `head` of the pull request. Change into it once, with `cd <worktree>`, and do everything from here on there: the rebase, the checks and the result.
+
+- **Leave the checkout of the job as it is.** The action that started you replaced files there with the ones of the base branch (`.claude/`, `CLAUDE.md` and the like), so git shows changes in it that are nobody's work. Do not rebase there, and do not commit, restore or stash what you find there.
+- **Nothing is installed in the worktree.** It holds only what is committed. The checkout shows how the repository installs its dependencies: its lock file, its `package.json`, its CI workflows.
+- `notCopied` and `missingSubmodules` name what the worktree could not be given. Go on without them. A check that cannot run for that reason is a check that was not run.
+
+### 3. Rebase and resolve
 
 ```sh
 git rebase <base>
@@ -168,17 +181,19 @@ Resolve each stop as in [step 5](#5-resolve-the-conflicts) above, with `<base>` 
 
 When you cannot resolve a stop: `git rebase --abort`, and go to "Give up" below.
 
-### 3. Run the checks
+When the repository has submodules, run `worktree.ts` again once the rebase is done: it checks them out at the commits the rebased branch names.
 
-Run the checks of the repository that would notice a wrong resolution, as in [step 6](#6-check-what-you-resolved): the type check, the linter, and the tests around the files that conflicted. Install the dependencies first when the rebase changed what is installed.
+### 4. Run the checks
+
+Install the dependencies in the worktree first. Then run the checks of the repository that would notice a wrong resolution, as in [step 6](#6-check-what-you-resolved): the type check, the linter, and the tests around the files that conflicted.
 
 - A check fails because of a file in `conflicts`: fix that file, and amend the commit it belongs to. To change a commit that is not the last, rebase again from `<base>` with the corrected resolution: the commits must stay the ones of the pull request, one for one, with no commit added.
 - A check fails and passing it needs a change outside `conflicts`: give up, and name the check and the change it would need.
 - A check fails on `<base>` as well, without the pull request: it does not count. Note it as such.
 
-### 4. Leave the result
+### 5. Leave the result
 
-Write your notes with the Write tool to the file `pr-rebaser-notes.json` at the root of the checkout, as JSON. The script removes the file once it has read it.
+Write your notes with the Write tool to the file `pr-rebaser-notes.json` at the root of the worktree, as JSON, and run the script in the worktree. It removes the file once it has read it.
 
 When the conflict is resolved and the checks pass, the notes are:
 
@@ -199,7 +214,7 @@ node "${CLAUDE_SKILL_DIR}/../../scripts/result.ts" resolved --notes pr-rebaser-n
 
 Name every file of `conflicts` under `files`. The script checks the commits the way the job that pushes will. When it prints `"saved": false`, it names the `problems`: fix what they say, write the notes again and run it again, or give up when you cannot.
 
-**Give up** when you could not resolve, or could not make the checks pass within the files that conflict. The notes are:
+**Give up** when you could not resolve, or could not make the checks pass within the files that conflict. When you never got a worktree, write the notes at the root of the checkout and run the script there. The notes are:
 
 ```json
 {

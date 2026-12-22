@@ -77,7 +77,7 @@ Put the label `rebase` on a pull request yourself to have that one rebased now, 
 
 When the pull request conflicts with its base branch, two more jobs of the run deal with it:
 
-- **Resolve** has a token that can only read. It checks the pull request out, Claude rebases it with the `rebase` skill, resolves the conflict and runs your checks. What comes out is written to a directory outside the checkout, in the temporary directory of the runner, and passed on as an artifact.
+- **Resolve** has a token that can only read. It checks the pull request out, and Claude rebases it with the `rebase` skill in a git worktree of its own, resolves the conflict and runs your checks there. What comes out is written to a directory outside the checkout, in the temporary directory of the runner, and passed on as an artifact.
 - **Push** has the token of your GitHub App. It runs neither Claude nor any code of your repository. It checks the result, and pushes it or leaves a comment.
 
 The split is there because resolving means running your checks, and with them the code of your dependencies, and that must not happen next to a token that can change your repository.
@@ -244,9 +244,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    env:
-      # The action that runs Claude sets up Node.js as well, and the scripts of the plugin need 24 or later.
-      NODE_VERSION: 24
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -274,11 +271,16 @@ jobs:
 
       - name: Run Claude
         if: steps.resolve.outputs.run == 'true'
-        uses: anthropics/claude-code-action/base-action@v1
+        uses: anthropics/claude-code-action@v1
         env:
           GH_TOKEN: ${{ github.token }}
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # The token of the job, which only reads.
+          github_token: ${{ github.token }}
+          # The App that puts the label on, and every bot whose pull requests are to be resolved.
+          allowed_bots: your-app-slug
+          restrict_untrusted_prs: false
           prompt: ${{ steps.resolve.outputs.prompt }}
           claude_args: ${{ steps.resolve.outputs.claude-args }}
 
@@ -315,7 +317,16 @@ jobs:
 - **The label has to be put on by the App, or by a person.** What the token of GitHub Actions does starts no workflow, so a label another workflow puts on with that token asks for nothing.
 - **`pull_request_target`, not `pull_request`.** GitHub starts no `pull_request` workflow for a pull request that conflicts, so putting the label on one would start nothing. A `pull_request_target` workflow is always the version on the default branch, so a change to it takes effect once it is merged. See [Trust](#trust) for what that trigger means here.
 - **The concurrency group** keeps two runs from choosing at once, and two runs from dealing with the same pull request at once. A group holds one run that waits, and a newer one takes its place: that is harmless here, because the two would do the same. A run for another label must not take the place of one that waits for `rebase`, so it gets a group of its own, named after the run.
-- **`anthropics/claude-code-action/base-action`, not `anthropics/claude-code-action` itself.** The latter checks who started the run, and that is your App whenever `select` put the label on. The base action, which is a directory of the same repository, runs for any event and checks nobody: who may start a run is decided by who can merge, turn auto-merge on and label. `claude_code_oauth_token` can be used in place of `anthropic_api_key`. Do not use `anthropics/claude-code-base-action@beta`: that tag is an old version, which does not take `claude_args`, so Claude would start without the plugin and without the tools it is allowed.
+- **`anthropics/claude-code-action` runs Claude**, as it does for dependency-updater. `claude_code_oauth_token` can be used in place of `anthropic_api_key`.
+  - `github_token` is the token of the job. Without it the action asks for a token of Claude's own GitHub App, and the resolve job is to hold nothing that writes.
+  - `allowed_bots` names your App, with its slug in place of `your-app-slug`: whenever `select` put the label on, the App started the run, and the action does not run for a bot it was not told about. When your App puts the label on a pull request that another bot opened, that bot has to be named too, such as `renovate`, separated by commas.
+  - `restrict_untrusted_prs: false` is needed for the pull requests a bot opened. For those the action refuses to run `node` and the package manager, which is the first thing the skill does. It is safe to turn off here because the job holds a token that can only read.
+  - The action checks who started the run. Someone who put the label on without write access has the branch rebased, but Claude is not started for them: the resolve job fails, and the conflict is recorded as given up.
+- **Claude works in a git worktree**, `.claude/worktrees/rebase-<number>` in the checkout. Before Claude starts, the action replaces `.claude/`, `CLAUDE.md` and other files Claude reads with the ones of the base branch, so the checkout holds changes that are not committed, and Claude runs with the configuration of the base branch. The worktree holds the pull request as it is.
+  - Your setup steps provide the tools: the runtime and the package manager. Claude installs the dependencies in the worktree itself, after the rebase.
+  - If your checks read a file that git ignores, such as an `.env` that a step of the job writes, name it in the environment variable `PR_REBASER_COPY` of the step that runs Claude, as a path from the root of the repository, one on a line. The worktree gets a copy. The code of the pull request runs next to it, so do not name a file that holds a secret.
+  - If your checks read a submodule, check it out in the job. The worktree gets the submodules the checkout has, cloned from the checkout.
+  - The arguments `actions/resolve` hands to Claude hold `--permission-mode auto`: the action leaves it out once `allowed_bots` is set, and Claude could then not write under `.claude/`.
 - **`cache-mode: read`** on the resolve job. Code of a pull request runs in that job, and it must not write to the caches other runs restore. It still restores them, so installing is no slower.
 - **`actions/resolve` comes before the setup of your project.** Installing dependencies is the first thing that runs code of the pull request, and `actions/resolve` decides before that whether the pull request is one to resolve. Give the setup steps the same `if` as the step that runs Claude.
 - `allowed-tools` adds to what Claude may run. The plugin allows what the skill needs: `node` for its scripts, `git`, `gh pr view`, and the tools that read and write files. Your package manager is yours to name.
@@ -329,9 +340,10 @@ Other triggers can be added for the choosing, because that job only reads the st
 
 ### Trust
 
-- **Who can start what.** A rebase is started by whoever can merge into the default branch, turn auto-merge on, or label a pull request. Labeling needs triage access only, so someone with triage access can have a branch rebased and its conflict resolved, though not decide what the resolution is.
+- **Who can start what.** A rebase is started by whoever can merge into the default branch, turn auto-merge on, or label a pull request. Labeling needs triage access only, so someone with triage access can have a branch rebased. Claude is only started when whoever put the label on can write to the repository, or is a bot the workflow names: the action that runs Claude checks that.
 - **Which pull request a run is about** is what the event says that started it: the pull request the label was put on, and the head it had then. `actions/rebase`, `actions/resolve` and `actions/push` each read it there. The artifact of the resolve job can name no other pull request and no other head, and the commit of the base branch it names is only taken when it is one of that branch.
 - **`pull_request_target` and code of a pull request.** That combination is known as dangerous, because it runs the code of whoever opened a pull request next to the secrets of the repository. Here it holds because pull requests of forks are left out three times over (the conditions of the jobs, `actions/rebase`, and `actions/resolve` before anything runs), because the resolve job has neither a token that writes nor the key of the App, and because the workflow file cannot be changed by the pull request. GitHub blocks `pull_request_target` in public repositories unless a policy allows it, and this plugin is not meant for them.
+- **What Claude is configured by** is the base branch: the action that runs Claude puts its `.claude/` and `CLAUDE.md` in place of the ones of the pull request, so the settings and hooks Claude starts with are not the ones of the pull request. The files of the pull request, its `CLAUDE.md` among them, are still in the worktree Claude reads.
 - **What the resolve job holds** is a token that only reads, and the credentials of Claude. The code of your dependencies runs there and can read both, as in any job that runs your tests.
 - **What cannot be checked** is the content of the files that conflicted. With auto-merge left on, a resolution merges without a person having looked at it, once your checks pass. `auto-merge-after-resolve: disable` puts a person in between.
 

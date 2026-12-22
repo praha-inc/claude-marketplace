@@ -21,6 +21,7 @@ Every update names where it goes: from `currentValue` to `newValue`, and when it
   | Poetry | `poetry lock` |
   | uv | `uv lock` |
   | Composer | `composer update <package> --no-install --no-scripts` |
+  | pub | `flutter pub get` in the directory of the `pubspec.yaml` when it depends on the Flutter SDK (`sdk: flutter`), `dart pub get` otherwise |
 
 - **An update that only moves the locked version** (`newValue` equals `currentValue`, and it is not a digest) changes the lock file alone. The commands above keep a locked version that is still in range, so name the dependency and the version: `pnpm update --no-save --lockfile-only <name>@<newVersion>`.
 

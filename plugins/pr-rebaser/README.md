@@ -111,15 +111,16 @@ The App of the dependency-updater plugin has these permissions as well, and can 
 
 | Action | What it does |
 |--------|--------------|
-| `actions/next` | Reads the pull requests, rebases the ones the label asks for and the oldest one that waits, and names one that conflicts. |
+| `actions/rebase` | Reads the pull requests, rebases the ones the label asks for and the oldest one that waits, and names one that conflicts. |
 | `actions/resolve` | Decides whether Claude is started for that pull request, before anything of it runs, and gives the step that runs Claude its prompt and its arguments. |
 | `actions/push` | Downloads the result, checks it, and pushes it or comments, with a token of your GitHub App. |
 
 - They are used from this repository, as `praha-inc/claude-marketplace/plugins/pr-rebaser/actions/<name>@<ref>`. There are no releases of their own: `@main` is the plugin as it is now, and a commit you have read in its place keeps it there. Use the same `ref` for all three.
+- `actions/rebase` has the name of the skill and does not use it: it asks GitHub for the rebase. The skill is what Claude uses in the resolve job.
 - **They use no action of anyone else.** Each is a few steps that run the scripts of this plugin with `node`, `git` and `gh`. The checkout, the setup of your project, the step that runs Claude and the upload stay in your workflow, where you choose their versions.
 - The token of the App is created by a script of this plugin from the key you pass, for this repository alone, and is revoked when the step is through with it. GitHub is read with the token of the job.
 
-| `actions/next` | Default | |
+| `actions/rebase` | Default | |
 |----------------|---------|---|
 | `app-id`, `private-key` | required | The GitHub App. |
 | `label` | `rebase` | The label that asks for a pull request. Empty turns it off. |
@@ -129,7 +130,7 @@ Its outputs are `result` (`rebased`, `in-progress` or `idle`), `pull-request`, t
 
 | `actions/resolve` | Default | |
 |-------------------|---------|---|
-| `pull-request`, `head`, `base` | required | The outputs `conflict`, `conflict-head` and `conflict-base` of `actions/next`. |
+| `pull-request`, `head`, `base` | required | The outputs `conflict`, `conflict-head` and `conflict-base` of `actions/rebase`. |
 | `allowed-tools` | none | What Claude may run besides what the plugin needs: your package manager and whatever your checks are started with, such as `Bash(pnpm:*)`. |
 
 Its outputs are `run` (`true` when Claude is to be started), `reason`, `prompt` and `claude-args`.
@@ -139,7 +140,7 @@ Its outputs are `run` (`true` when Claude is to be started), `reason`, `prompt` 
 | `app-id`, `private-key` | required | The GitHub App. |
 | `pull-request`, `head`, `base` | required | As for `actions/resolve`. |
 | `auto-merge-after-resolve` | `keep` | `disable` turns auto-merge off before a resolution is pushed. |
-| `label` | `rebase` | The same as for `actions/next`. |
+| `label` | `rebase` | The same as for `actions/rebase`. |
 | `artifact` | `pr-rebaser` | The name the resolve job uploaded its data as. |
 
 ### The workflow
@@ -180,13 +181,13 @@ jobs:
       checks: read
       statuses: read
     outputs:
-      conflict: ${{ steps.next.outputs.conflict }}
-      conflict-head: ${{ steps.next.outputs.conflict-head }}
-      conflict-base: ${{ steps.next.outputs.conflict-base }}
+      conflict: ${{ steps.rebase.outputs.conflict }}
+      conflict-head: ${{ steps.rebase.outputs.conflict-head }}
+      conflict-base: ${{ steps.rebase.outputs.conflict-base }}
     steps:
       - name: Rebase the next pull request
-        id: next
-        uses: praha-inc/claude-marketplace/plugins/pr-rebaser/actions/next@main
+        id: rebase
+        uses: praha-inc/claude-marketplace/plugins/pr-rebaser/actions/rebase@main
         with:
           app-id: ${{ vars.PR_REBASER_APP_ID }}
           private-key: ${{ secrets.PR_REBASER_PRIVATE_KEY }}
@@ -274,7 +275,7 @@ jobs:
           base: ${{ needs.rebase.outputs.conflict-base }}
 ```
 
-- **The three jobs belong together.** `actions/next` always names a pull request that conflicts, and expects the two other jobs to deal with it. Without them, a pull request that conflicts would be named in every run and never resolved, and one that was asked for with the label would keep its label.
+- **The three jobs belong together.** `actions/rebase` always names a pull request that conflicts, and expects the two other jobs to deal with it. Without them, a pull request that conflicts would be named in every run and never resolved, and one that was asked for with the label would keep its label.
 - **`pull_request_target`, not `pull_request`.** GitHub starts no `pull_request` workflow for a pull request that conflicts, so turning auto-merge on for one, or putting the label on it, would start nothing. A `pull_request_target` workflow is always the version on the default branch, so a change to it takes effect once it is merged. See [Trust](#trust) for what that trigger means here.
 - **`anthropics/claude-code-base-action`, not `anthropics/claude-code-action`.** The latter refuses to run for a `push`, which is what starts this workflow when a pull request merges. The base action runs for any event and checks nobody: who may start a run is decided by who can merge, turn auto-merge on and label. `claude_code_oauth_token` can be used in place of `anthropic_api_key`.
 - **`cache-mode: read`** on the resolve job. A run a `push` started may otherwise write to the caches of the default branch, and code of a pull request runs in that job. It still restores them, so installing is no slower.
@@ -291,7 +292,7 @@ Other triggers can be added, because a run only reads the state: `pull_request_r
 ### Trust
 
 - **Who can start what.** A rebase is started by whoever can merge into the default branch, turn auto-merge on, or label a pull request. Labeling needs triage access only, so someone with triage access can have a branch rebased and its conflict resolved, though not decide what the resolution is.
-- **`pull_request_target` and code of a pull request.** That combination is known as dangerous, because it runs the code of whoever opened a pull request next to the secrets of the repository. Here it holds because pull requests of forks are left out three times over (the condition of the job, `actions/next`, and `actions/resolve` before anything runs), because the resolve job has neither a token that writes nor the key of the App, and because the workflow file cannot be changed by the pull request. A run that a `push` starts runs the same code in the same place, so the trigger adds nothing that was not there. GitHub blocks `pull_request_target` in public repositories unless a policy allows it, and this plugin is not meant for them.
+- **`pull_request_target` and code of a pull request.** That combination is known as dangerous, because it runs the code of whoever opened a pull request next to the secrets of the repository. Here it holds because pull requests of forks are left out three times over (the condition of the job, `actions/rebase`, and `actions/resolve` before anything runs), because the resolve job has neither a token that writes nor the key of the App, and because the workflow file cannot be changed by the pull request. A run that a `push` starts runs the same code in the same place, so the trigger adds nothing that was not there. GitHub blocks `pull_request_target` in public repositories unless a policy allows it, and this plugin is not meant for them.
 - **What the resolve job holds** is a token that only reads, and the credentials of Claude. The code of your dependencies runs there and can read both, as in any job that runs your tests.
 - **What cannot be checked** is the content of the files that conflicted. With auto-merge left on, a resolution merges without a person having looked at it, once your checks pass. `auto-merge-after-resolve: disable` puts a person in between.
 

@@ -5,7 +5,7 @@
  *
  * Usage: node prepare.ts [--allowed-tools <tools>]
  *
- * The environment names what `actions/next` chose, so that nothing of it is part of a command:
+ * The environment names what `actions/rebase` chose, so that nothing of it is part of a command:
  *
  * - `PULL_REQUEST`: the number of the pull request.
  * - `HEAD`: the commit of its head, which the job has checked out.
@@ -86,7 +86,7 @@ process.exitCode = await main(() => {
   const head = process.env['HEAD'] ?? '';
   const base = process.env['BASE'] ?? '';
   if (!Number.isInteger(number) || number <= 0 || !COMMIT.test(head) || !COMMIT.test(base)) {
-    throw new Error('Give the action what actions/next chose: `pull-request`, a number, and `head` and `base`, two commits.');
+    throw new Error('Give the action what actions/rebase chose: `pull-request`, a number, and `head` and `base`, two commits.');
   }
   const args = claudeArgs(values['allowed-tools']);
   const repository = repositoryOf();
@@ -113,11 +113,11 @@ process.exitCode = await main(() => {
   // write to the repository, and this job holds the credentials of Claude.
   if (at(pullRequest, 'isCrossRepository') !== false) {
     writeResult(directory, { status: 'stale', reason: `#${number} comes from a fork.` });
-    throw new Error(`#${number} comes from a fork, or GitHub did not say where it comes from. This plugin resolves no conflict of a fork: actions/next chooses none, so check what the workflow passes on.`);
+    throw new Error(`#${number} comes from a fork, or GitHub did not say where it comes from. This plugin resolves no conflict of a fork: actions/rebase chooses none, so check what the workflow passes on.`);
   }
   if (git(['rev-parse', 'HEAD'], root) !== head) {
     writeResult(directory, { status: 'stale', reason: 'The job has another commit checked out than the head of the pull request.' });
-    throw new Error(`The job has another commit checked out than ${head}, the head actions/next chose. Check it out with \`ref\` of actions/checkout.`);
+    throw new Error(`The job has another commit checked out than ${head}, the head actions/rebase chose. Check it out with \`ref\` of actions/checkout.`);
   }
   if (textAt(pullRequest, 'state') !== 'OPEN') {
     return stale(`#${number} is not open any more.`);

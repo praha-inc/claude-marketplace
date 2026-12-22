@@ -1,10 +1,10 @@
 /**
  * Moves the pull requests of a repository on: the ones that carry the label that asks for a
  * rebase, and the oldest one that waits to merge into the default branch. It is what
- * `actions/next` runs. queue.ts decides, and this script asks GitHub and does what was
+ * `actions/rebase` runs. queue.ts decides, and this script asks GitHub and does what was
  * decided.
  *
- * Usage: node next.ts [--label <name>] [--dry-run]
+ * Usage: node rebase.ts [--label <name>] [--dry-run]
  *
  * The environment holds the tokens, so that neither is part of a command:
  *
@@ -277,7 +277,7 @@ process.exitCode = await main(() => {
     allowPositionals: true,
   });
   if (0 < positionals.length) {
-    throw new Error('Usage: node next.ts [--label <name>] [--dry-run]');
+    throw new Error('Usage: node rebase.ts [--label <name>] [--dry-run]');
   }
   const label = values.label.trim();
   const dryRun = values['dry-run'];

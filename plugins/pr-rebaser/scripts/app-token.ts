@@ -1,6 +1,6 @@
 /**
  * Creates a token of the GitHub App that rebases the branches, pushes a resolution and
- * comments, for the steps that change something on GitHub. It is what `actions/next` and
+ * comments, for the steps that change something on GitHub. It is what `actions/rebase` and
  * `actions/push` use in place of an action of someone else, so that the key of the App is
  * read by this plugin alone.
  *

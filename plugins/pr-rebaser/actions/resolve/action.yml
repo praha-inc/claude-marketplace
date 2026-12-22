@@ -1,15 +1,15 @@
 name: Prepare the resolution of a conflict
-description: Decides whether Claude is started to resolve the conflict of the pull request actions/next named, before anything of that pull request runs, and gives the step that runs Claude its prompt and its arguments.
+description: Decides whether Claude is started to resolve the conflict of the pull request actions/rebase named, before anything of that pull request runs, and gives the step that runs Claude its prompt and its arguments.
 
 inputs:
   pull-request:
-    description: The number of the pull request, the output "conflict" of actions/next.
+    description: The number of the pull request, the output "conflict" of actions/rebase.
     required: true
   head:
-    description: The commit of its head, the output "conflict-head" of actions/next. The job has it checked out.
+    description: The commit of its head, the output "conflict-head" of actions/rebase. The job has it checked out.
     required: true
   base:
-    description: The commit of its base branch, the output "conflict-base" of actions/next.
+    description: The commit of its base branch, the output "conflict-base" of actions/rebase.
     required: true
   allowed-tools:
     description: >-
@@ -36,7 +36,7 @@ outputs:
 runs:
   using: composite
   steps:
-    # What actions/next chose is read from the environment, and never put into a command.
+    # What actions/rebase chose is read from the environment, and never put into a command.
     - name: Prepare
       id: prepare
       shell: bash

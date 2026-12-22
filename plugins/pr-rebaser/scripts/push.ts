@@ -8,7 +8,7 @@
  * It is run in an empty directory, where it makes a repository of its own: nothing a step
  * left in a checkout has a part in what is pushed. The environment names the rest:
  *
- * - `PULL_REQUEST`, `HEAD`, `BASE`: what `actions/next` chose, as the workflow passes it on.
+ * - `PULL_REQUEST`, `HEAD`, `BASE`: what `actions/rebase` chose, as the workflow passes it on.
  *   Which pull request a resolution is for, and from which commits, is never read from the
  *   data: the job that wrote the data ran code of the dependencies.
  * - `GH_TOKEN`: a token of the GitHub App. git asks the GitHub CLI for it.
@@ -109,7 +109,7 @@ process.exitCode = await main(() => {
   const head = process.env['HEAD'] ?? '';
   const base = process.env['BASE'] ?? '';
   if (!Number.isInteger(number) || number <= 0 || !COMMIT.test(head) || !COMMIT.test(base)) {
-    throw new Error('Give the action what actions/next chose: `pull-request`, a number, and `head` and `base`, two commits.');
+    throw new Error('Give the action what actions/rebase chose: `pull-request`, a number, and `head` and `base`, two commits.');
   }
   const { owner, name, full } = repositoryOf();
   const url = `${process.env['GITHUB_SERVER_URL'] ?? 'https://github.com'}/${full}.git`;

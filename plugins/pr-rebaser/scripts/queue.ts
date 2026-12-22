@@ -1,10 +1,10 @@
 /**
- * Decides what a run of `actions/next` does: which pull requests that were asked for with
+ * Decides what a run of `actions/rebase` does: which pull requests that were asked for with
  * the label are moved onto their base branch, which one of the pull requests that wait to
  * merge is, and which one that conflicts is handed to the job that resolves.
  *
  * GitHub is reached through an `Api` the caller gives, so that the order of the decisions
- * can be tried without it. next.ts gives the one that asks GitHub.
+ * can be tried without it. rebase.ts gives the one that asks GitHub.
  */
 
 /** A pull request as a run reads it. */

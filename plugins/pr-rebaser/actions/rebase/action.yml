@@ -22,21 +22,21 @@ outputs:
     description: >-
       What became of the pull requests that wait: "rebased" when one was rebased, "in-progress" when one is
       up to date and waits for its checks, and "idle" when there is nothing to do.
-    value: ${{ steps.next.outputs.result }}
+    value: ${{ steps.rebase.outputs.result }}
   pull-request:
     description: The number of the waiting pull request that was rebased, or nothing.
-    value: ${{ steps.next.outputs.pull-request }}
+    value: ${{ steps.rebase.outputs.pull-request }}
   conflict:
     description: >-
       The number of the pull request whose conflict is to be resolved, or nothing. The workflow hands it to
       actions/resolve and actions/push: a pull request that is named here and never dealt with keeps its label.
-    value: ${{ steps.next.outputs.conflict }}
+    value: ${{ steps.rebase.outputs.conflict }}
   conflict-head:
     description: The commit of the head of that pull request.
-    value: ${{ steps.next.outputs.conflict-head }}
+    value: ${{ steps.rebase.outputs.conflict-head }}
   conflict-base:
     description: The commit of its base branch it is to be rebased onto.
-    value: ${{ steps.next.outputs.conflict-base }}
+    value: ${{ steps.rebase.outputs.conflict-base }}
 
 runs:
   using: composite
@@ -58,7 +58,7 @@ runs:
     # GitHub is read with the token of the job, which only reads. The token of the App rebases,
     # comments and removes the label: a branch the token of the job updated would not have its checks run.
     - name: Rebase
-      id: next
+      id: rebase
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -69,7 +69,7 @@ runs:
       run: |
         arguments=(--label "${LABEL}")
         if [ "${DRY_RUN}" = "true" ]; then arguments+=(--dry-run); fi
-        node "${SCRIPTS}/next.ts" "${arguments[@]}"
+        node "${SCRIPTS}/rebase.ts" "${arguments[@]}"
 
     # The token would last an hour. Nothing needs it after this step.
     - name: Revoke the token

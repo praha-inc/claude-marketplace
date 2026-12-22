@@ -9,13 +9,13 @@ inputs:
     description: A private key of that App.
     required: true
   pull-request:
-    description: The number of the pull request, the output "conflict" of actions/next.
+    description: The number of the pull request, the output "conflict" of actions/rebase.
     required: true
   head:
-    description: The commit of its head, the output "conflict-head" of actions/next.
+    description: The commit of its head, the output "conflict-head" of actions/rebase.
     required: true
   base:
-    description: The commit of its base branch, the output "conflict-base" of actions/next.
+    description: The commit of its base branch, the output "conflict-base" of actions/rebase.
     required: true
   auto-merge-after-resolve:
     description: >-
@@ -25,7 +25,7 @@ inputs:
     required: false
     default: keep
   label:
-    description: The label that asks for a pull request to be rebased, as actions/next was given it. It is removed once the conflict was dealt with.
+    description: The label that asks for a pull request to be rebased, as actions/rebase was given it. It is removed once the conflict was dealt with.
     required: false
     default: rebase
   artifact:

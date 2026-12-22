@@ -60,12 +60,12 @@ Put the label `rebase` on a pull request to have that one rebased now, whatever 
 
 - Every pull request that carries the label is rebased in the run, and the label is removed once the request was dealt with. Put it on again to ask again.
 - One that conflicts is handed to the jobs that resolve, one in a run, lowest number first, and keeps its label until that is done. The label also asks for a conflict to be tried again that a run gave up on.
-- Without `resolve-conflicts`, or when GitHub refuses the rebase, a comment says why and the label is removed.
+- When GitHub refuses the rebase for another reason than a conflict, a comment says why and the label is removed.
 - Create the label in the repository yourself. The plugin never puts it on, and `label` of the actions gives it another name or, left empty, turns it off.
 
 ### Conflicts
 
-With `resolve-conflicts: true`, a run names one pull request that conflicts, and two more jobs deal with it:
+A run names one pull request that conflicts, and two more jobs deal with it:
 
 - **Resolve** has a token that can only read. It checks the pull request out, Claude rebases it with the `rebase` skill, resolves the conflict and runs your checks. What comes out is written to `.claude/pr-rebaser` and passed on as an artifact.
 - **Push** has the token of your GitHub App. It runs neither Claude nor any code of your repository. It checks the result, and pushes it or leaves a comment.
@@ -122,11 +122,10 @@ The App of the dependency-updater plugin has these permissions as well, and can 
 | `actions/next` | Default | |
 |----------------|---------|---|
 | `app-id`, `private-key` | required | The GitHub App. |
-| `resolve-conflicts` | `false` | `true` names one pull request that conflicts, as the outputs `conflict`, `conflict-head` and `conflict-base`. |
 | `label` | `rebase` | The label that asks for a pull request. Empty turns it off. |
 | `dry-run` | `false` | `true` decides and reports, and changes nothing. The outputs then say what would be done. |
 
-Its other outputs are `result` (`rebased`, `in-progress` or `idle`) and `pull-request`, the waiting pull request that was rebased. The summary of the job lists every pull request the run looked at, in Japanese.
+Its outputs are `result` (`rebased`, `in-progress` or `idle`), `pull-request`, the waiting pull request that was rebased, and `conflict`, `conflict-head` and `conflict-base`, which name one pull request that conflicts, for the two other actions. The summary of the job lists every pull request the run looked at, in Japanese.
 
 | `actions/resolve` | Default | |
 |-------------------|---------|---|
@@ -191,7 +190,6 @@ jobs:
         with:
           app-id: ${{ vars.PR_REBASER_APP_ID }}
           private-key: ${{ secrets.PR_REBASER_PRIVATE_KEY }}
-          resolve-conflicts: true
 
   resolve:
     name: Resolve conflicts
@@ -276,7 +274,7 @@ jobs:
           base: ${{ needs.rebase.outputs.conflict-base }}
 ```
 
-- Without conflicts to resolve in CI, the `rebase` job is the whole workflow: leave out `resolve-conflicts`, the outputs and the two other jobs.
+- **The three jobs belong together.** `actions/next` always names a pull request that conflicts, and expects the two other jobs to deal with it. Without them, a pull request that conflicts would be named in every run and never resolved, and one that was asked for with the label would keep its label.
 - **`pull_request_target`, not `pull_request`.** GitHub starts no `pull_request` workflow for a pull request that conflicts, so turning auto-merge on for one, or putting the label on it, would start nothing. A `pull_request_target` workflow is always the version on the default branch, so a change to it takes effect once it is merged. See [Trust](#trust) for what that trigger means here.
 - **`anthropics/claude-code-base-action`, not `anthropics/claude-code-action`.** The latter refuses to run for a `push`, which is what starts this workflow when a pull request merges. The base action runs for any event and checks nobody: who may start a run is decided by who can merge, turn auto-merge on and label. `claude_code_oauth_token` can be used in place of `anthropic_api_key`.
 - **`cache-mode: read`** on the resolve job. A run a `push` started may otherwise write to the caches of the default branch, and code of a pull request runs in that job. It still restores them, so installing is no slower.

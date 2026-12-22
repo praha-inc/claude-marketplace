@@ -4,7 +4,7 @@
  * `actions/next` runs. queue.ts decides, and this script asks GitHub and does what was
  * decided.
  *
- * Usage: node next.ts [--label <name>] [--resolve-conflicts] [--dry-run]
+ * Usage: node next.ts [--label <name>] [--dry-run]
  *
  * The environment holds the tokens, so that neither is part of a command:
  *
@@ -272,13 +272,12 @@ process.exitCode = await main(() => {
   const { values, positionals } = parseArgs({
     options: {
       'label': { type: 'string', default: 'rebase' },
-      'resolve-conflicts': { type: 'boolean', default: false },
       'dry-run': { type: 'boolean', default: false },
     },
     allowPositionals: true,
   });
   if (0 < positionals.length) {
-    throw new Error('Usage: node next.ts [--label <name>] [--resolve-conflicts] [--dry-run]');
+    throw new Error('Usage: node next.ts [--label <name>] [--dry-run]');
   }
   const label = values.label.trim();
   const dryRun = values['dry-run'];
@@ -288,7 +287,7 @@ process.exitCode = await main(() => {
   }
   const { owner, name } = repositoryOf();
   const { defaultBranch, pullRequests } = readPullRequests(owner, name, label);
-  const options: Options = { defaultBranch, label, resolveConflicts: values['resolve-conflicts'], dryRun };
+  const options: Options = { defaultBranch, label, dryRun };
   const outcome = decide(api(owner, name, appToken), pullRequests, options);
 
   setOutput('result', outcome.result);

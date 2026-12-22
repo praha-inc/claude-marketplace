@@ -49,7 +49,6 @@ export type Options = {
   defaultBranch: string;
   /** The name of the label that asks for a pull request, or an empty text to listen to none. */
   label: string;
-  resolveConflicts: boolean;
   dryRun: boolean;
 };
 
@@ -99,11 +98,6 @@ const STATES = {
 
 /** The comments this script leaves. They are Japanese, like everything this plugin writes for people to read on GitHub. */
 export const COMMENTS = {
-  conflict: (label: string): string => [
-    `\`${label}\` ラベルで rebase を依頼されましたが、ベースブランチとコンフリクトしているため、rebase できませんでした。`,
-    '',
-    '手元で `/pr-rebaser:rebase` を使うか、コンフリクトを解消して push してください。',
-  ].join('\n'),
   refused: (label: string, message: string): string => [
     `\`${label}\` ラベルで rebase を依頼されましたが、rebase できませんでした。GitHub の応答は次のとおりです。`,
     '',
@@ -232,13 +226,7 @@ export const decide = (api: Api, pullRequests: PullRequest[], options: Options):
         break;
       }
       case 'conflict': {
-        if (!options.resolveConflicts) {
-          if (!options.dryRun) {
-            api.comment(pullRequest.number, COMMENTS.conflict(options.label));
-            api.removeLabel(pullRequest.number, options.label);
-          }
-          outcome.requested.push(row(pullRequest, STATES.conflict, done('コンフリクトしていて rebase できません。コメントして、ラベルを外しました。')));
-        } else if (options.dryRun) {
+        if (options.dryRun) {
           outcome.requested.push(row(pullRequest, STATES.conflict, '解消の候補です（dry-run のため、何もしていません）。'));
         } else if (outcome.conflict === null) {
           candidate(result.pullRequest, result.base);
@@ -266,7 +254,7 @@ export const decide = (api: Api, pullRequests: PullRequest[], options: Options):
   // way or was rebased, the rest are only looked at for a conflict to resolve.
   let stopped = false;
   for (const pullRequest of queueOf(pullRequests, options.defaultBranch)) {
-    const looking = options.resolveConflicts && !options.dryRun && outcome.conflict === null;
+    const looking = !options.dryRun && outcome.conflict === null;
     if (stopped && !looking) {
       outcome.queue.push(row(pullRequest, STATES.waiting, '前の PR がマージされるのを待ちます。'));
       continue;
@@ -327,9 +315,7 @@ export const decide = (api: Api, pullRequests: PullRequest[], options: Options):
         break;
       }
       case 'conflict': {
-        if (!options.resolveConflicts) {
-          outcome.queue.push(row(pullRequest, STATES.conflict, 'コンフリクトしているので飛ばします。人の対応を待ちます。'));
-        } else if (options.dryRun) {
+        if (options.dryRun) {
           outcome.queue.push(row(pullRequest, STATES.conflict, 'コンフリクトしているので飛ばします（dry-run のため、解消はしません）。'));
         } else if (outcome.conflict !== null) {
           outcome.queue.push(row(pullRequest, STATES.conflict, 'コンフリクトしているので飛ばします。この実行では別の PR を解消します。'));

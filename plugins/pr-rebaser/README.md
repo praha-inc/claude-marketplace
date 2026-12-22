@@ -77,7 +77,7 @@ Put the label `rebase` on a pull request yourself to have that one rebased now, 
 
 When the pull request conflicts with its base branch, two more jobs of the run deal with it:
 
-- **Resolve** has a token that can only read. It checks the pull request out, Claude rebases it with the `rebase` skill, resolves the conflict and runs your checks. What comes out is written to `.claude/pr-rebaser` and passed on as an artifact.
+- **Resolve** has a token that can only read. It checks the pull request out, Claude rebases it with the `rebase` skill, resolves the conflict and runs your checks. What comes out is written to a directory outside the checkout, in the temporary directory of the runner, and passed on as an artifact.
 - **Push** has the token of your GitHub App. It runs neither Claude nor any code of your repository. It checks the result, and pushes it or leaves a comment.
 
 The split is there because resolving means running your checks, and with them the code of your dependencies, and that must not happen next to a token that can change your repository.
@@ -151,7 +151,7 @@ Its outputs are `result` (`rebased`, `current`, `conflict`, `refused` or `skippe
 |-------------------|---------|---|
 | `allowed-tools` | none | What Claude may run besides what the plugin needs: your package manager and whatever your checks are started with, such as `Bash(pnpm:*)`. |
 
-Its outputs are `run` (`true` when Claude is to be started), `reason`, `prompt` and `claude-args`.
+Its outputs are `data` (the directory the result is written to, for the step that uploads it), `run` (`true` when Claude is to be started), `reason`, `prompt` and `claude-args`.
 
 | `actions/push` | Default | |
 |----------------|---------|---|
@@ -287,8 +287,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: pr-rebaser
-          path: .claude/pr-rebaser
-          include-hidden-files: true
+          path: ${{ steps.resolve.outputs.data }}
           if-no-files-found: ignore
           retention-days: 1
 
@@ -324,7 +323,7 @@ jobs:
 - The `workflow_run` trigger is the only one that names something of your repository: the workflows whose checks are required. Without it, a pull request whose checks failed holds the others up until something else merges.
 - `labeled` starts the workflow for every label, and the conditions let only `rebase` through: the group, and the two conditions of `select` and `rebase`. Change them along with `label`.
 - The checkout fetches the whole history, which the rebase needs, and keeps no credential. The push job checks nothing out.
-- Add `.claude/pr-rebaser` to your `.gitignore`.
+- The result of the resolve job lies outside the checkout, in the temporary directory of the runner. `data` of `actions/resolve` names the directory, and the step that uploads takes it from there. Nothing is added to your repository, and nothing to its `.gitignore`.
 
 Other triggers can be added for the choosing, because that job only reads the state: `pull_request_review` (`submitted`), so that an approval moves a pull request on at once, `pull_request_target` with `auto_merge_disabled`, `schedule` as a safety net, and `workflow_dispatch`.
 

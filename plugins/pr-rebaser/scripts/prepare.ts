@@ -13,15 +13,18 @@
  * - `GITHUB_REPOSITORY`: the repository, as `owner/name`.
  * - `GITHUB_EVENT_PATH`: the file of the event.
  *
- * The outputs are `run` (`true` or `false`), `reason` when Claude is not started, and for a
- * run `prompt` and `claude-args`. What is decided here without Claude is written to the data
- * directory as a result, for the job that pushes.
+ * - `RUNNER_TEMP`: the temporary directory of the runner, which holds the data directory.
+ *
+ * The outputs are `data`, the data directory for the step that uploads it, `run` (`true` or
+ * `false`), `reason` when Claude is not started, and for a run `prompt` and `claude-args`.
+ * What is decided here without Claude is written to the data directory as a result, for the
+ * job that pushes.
  */
 import { mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { at, COMMIT, DATA_DIRECTORY, eventPullRequest, git, isGithubFile, main, MAX_CONFLICTED_FILES, mechanicalMerge, print, query, repositoryOf, run, setEnvironment, setOutput, shownPath, textAt, writeJson, writeResult } from './shared.ts';
+import { at, COMMIT, dataDirectory, eventPullRequest, git, isGithubFile, main, MAX_CONFLICTED_FILES, mechanicalMerge, print, query, repositoryOf, run, setEnvironment, setOutput, shownPath, textAt, writeJson, writeResult } from './shared.ts';
 
 import type { Task } from './shared.ts';
 
@@ -83,13 +86,16 @@ process.exitCode = await main(() => {
   if (0 < positionals.length) {
     throw new Error('Usage: node prepare.ts [--allowed-tools <tools>]');
   }
+  // First of all, so that the step that uploads has a path whatever happens after this.
+  const directory = dataDirectory();
+  rmSync(directory, { recursive: true, force: true });
+  mkdirSync(directory, { recursive: true });
+  setOutput('data', directory);
+
   const { number, head } = eventPullRequest();
   const args = claudeArgs(values['allowed-tools']);
   const repository = repositoryOf();
   const root = git(['rev-parse', '--show-toplevel']);
-  const directory = path.join(root, DATA_DIRECTORY);
-  rmSync(directory, { recursive: true, force: true });
-  mkdirSync(directory, { recursive: true });
 
   const stop = (reason: string): number => {
     setOutput('run', 'false');

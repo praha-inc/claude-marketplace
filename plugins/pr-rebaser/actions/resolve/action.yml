@@ -1,16 +1,7 @@
 name: Prepare the resolution of a conflict
-description: Decides whether Claude is started to resolve the conflict of the pull request actions/rebase named, before anything of that pull request runs, and gives the step that runs Claude its prompt and its arguments.
+description: Decides whether Claude is started to resolve the conflict of the pull request the label was put on, before anything of that pull request runs, and gives the step that runs Claude its prompt and its arguments.
 
 inputs:
-  pull-request:
-    description: The number of the pull request, the output "conflict" of actions/rebase.
-    required: true
-  head:
-    description: The commit of its head, the output "conflict-head" of actions/rebase. The job has it checked out.
-    required: true
-  base:
-    description: The commit of its base branch, the output "conflict-base" of actions/rebase.
-    required: true
   allowed-tools:
     description: >-
       The tools Claude may use besides the ones the plugin needs, as --allowedTools of Claude Code takes them,
@@ -36,15 +27,12 @@ outputs:
 runs:
   using: composite
   steps:
-    # What actions/rebase chose is read from the environment, and never put into a command.
+    # Which pull request it is about is read from the event: the job has the head of it checked out.
     - name: Prepare
       id: prepare
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
-        PULL_REQUEST: ${{ inputs.pull-request }}
-        HEAD: ${{ inputs.head }}
-        BASE: ${{ inputs.base }}
         ALLOWED_TOOLS: ${{ inputs.allowed-tools }}
         SCRIPTS: ${{ github.action_path }}/../../scripts
       run: |

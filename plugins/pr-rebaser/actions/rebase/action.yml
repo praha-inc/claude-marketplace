@@ -1,42 +1,30 @@
-name: Rebase the next pull request
-description: Rebases the pull request that has waited longest to merge into the default branch with auto-merge on, and the ones that carry the label that asks for it, as a GitHub App, and names one pull request that conflicts with its base branch for the jobs that resolve it. Runs neither Claude nor any code of the repository.
+name: Rebase a pull request
+description: Rebases the pull request the label was put on, as a GitHub App, in the run that label starts, and says whether it conflicts with its base branch, for the jobs that resolve the conflict. Runs neither Claude nor any code of the repository.
 
 inputs:
   app-id:
-    description: The ID of the GitHub App that rebases the branches, or its client ID.
+    description: The ID of the GitHub App that rebases the branch, or its client ID.
     required: true
   private-key:
     description: A private key of that App.
     required: true
   label:
-    description: The label that asks for a pull request to be rebased whatever waits. Leave it empty to listen to none.
+    description: The label that asks for a pull request to be rebased, as actions/select was given it. It is removed as soon as the request is taken on.
     required: false
     default: rebase
-  dry-run:
-    description: Set to "true" to decide and report without changing anything on GitHub.
-    required: false
-    default: 'false'
 
 outputs:
   result:
     description: >-
-      What became of the pull requests that wait: "rebased" when one was rebased, "in-progress" when one is
-      up to date and waits for its checks, and "idle" when there is nothing to do.
+      What became of the pull request: "rebased", "current" when it was up to date already, "conflict" when it
+      conflicts with its base branch, "refused" when GitHub did not rebase it for another reason, and "skipped"
+      when there was nothing to do about it.
     value: ${{ steps.rebase.outputs.result }}
-  pull-request:
-    description: The number of the waiting pull request that was rebased, or nothing.
-    value: ${{ steps.rebase.outputs.pull-request }}
   conflict:
     description: >-
-      The number of the pull request whose conflict is to be resolved, or nothing. The workflow hands it to
-      actions/resolve and actions/push: a pull request that is named here and never dealt with keeps its label.
+      Whether the pull request conflicts with its base branch, as "true" or "false". When it does, the jobs that
+      resolve and push deal with it: without them nothing is done about the conflict.
     value: ${{ steps.rebase.outputs.conflict }}
-  conflict-head:
-    description: The commit of the head of that pull request.
-    value: ${{ steps.rebase.outputs.conflict-head }}
-  conflict-base:
-    description: The commit of its base branch it is to be rebased onto.
-    value: ${{ steps.rebase.outputs.conflict-base }}
 
 runs:
   using: composite
@@ -55,8 +43,9 @@ runs:
         fi
         node "${SCRIPTS}/app-token.ts"
 
-    # GitHub is read with the token of the job, which only reads. The token of the App rebases,
-    # comments and removes the label: a branch the token of the job updated would not have its checks run.
+    # Which pull request it is about is read from the event. GitHub is read with the token of the
+    # job, which only reads. The token of the App removes the label, rebases and comments: a branch
+    # the token of the job updated would not have its checks run.
     - name: Rebase
       id: rebase
       shell: bash
@@ -64,12 +53,8 @@ runs:
         GH_TOKEN: ${{ github.token }}
         APP_TOKEN: ${{ steps.token.outputs.token }}
         LABEL: ${{ inputs.label }}
-        DRY_RUN: ${{ inputs.dry-run }}
         SCRIPTS: ${{ github.action_path }}/../../scripts
-      run: |
-        arguments=(--label "${LABEL}")
-        if [ "${DRY_RUN}" = "true" ]; then arguments+=(--dry-run); fi
-        node "${SCRIPTS}/rebase.ts" "${arguments[@]}"
+      run: node "${SCRIPTS}/rebase.ts" --label "${LABEL}"
 
     # The token would last an hour. Nothing needs it after this step.
     - name: Revoke the token

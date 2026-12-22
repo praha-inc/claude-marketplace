@@ -1,0 +1,72 @@
+name: Choose the next pull request
+description: Chooses the pull request that has waited longest to merge into the default branch with auto-merge on, and puts the label on it that asks for a rebase, as a GitHub App. The label starts the run that rebases it. Runs neither Claude nor any code of the repository.
+
+inputs:
+  app-id:
+    description: The ID of the GitHub App that puts the label on, or its client ID.
+    required: true
+  private-key:
+    description: A private key of that App.
+    required: true
+  label:
+    description: The label that asks for a pull request to be rebased. The jobs that rebase start when it is put on.
+    required: false
+    default: rebase
+  dry-run:
+    description: Set to "true" to decide and report without changing anything on GitHub.
+    required: false
+    default: 'false'
+
+outputs:
+  result:
+    description: >-
+      What became of the pull requests that wait: "requested" when one was asked to be rebased, "in-progress"
+      when one is up to date and waits for its checks, and "idle" when there is nothing to do.
+    value: ${{ steps.select.outputs.result }}
+  pull-request:
+    description: The number of the waiting pull request that was asked to be rebased, or nothing.
+    value: ${{ steps.select.outputs.pull-request }}
+  conflict:
+    description: The number of the waiting pull request whose conflict was asked to be resolved, or nothing.
+    value: ${{ steps.select.outputs.conflict }}
+
+runs:
+  using: composite
+  steps:
+    - name: Create a token of the GitHub App
+      id: token
+      shell: bash
+      env:
+        APP_ID: ${{ inputs.app-id }}
+        APP_PRIVATE_KEY: ${{ inputs.private-key }}
+        SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: |
+        if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null; then
+          echo "::error title=pr-rebaser::The scripts of pr-rebaser need Node.js 24 or later, and this job has $(node --version 2>/dev/null || echo none). Set it up before this step."
+          exit 1
+        fi
+        node "${SCRIPTS}/app-token.ts"
+
+    # GitHub is read with the token of the job, which only reads. The token of the App puts the
+    # label on: a label the token of the job put on would start no workflow.
+    - name: Choose
+      id: select
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        APP_TOKEN: ${{ steps.token.outputs.token }}
+        LABEL: ${{ inputs.label }}
+        DRY_RUN: ${{ inputs.dry-run }}
+        SCRIPTS: ${{ github.action_path }}/../../scripts
+      run: |
+        arguments=(--label "${LABEL}")
+        if [ "${DRY_RUN}" = "true" ]; then arguments+=(--dry-run); fi
+        node "${SCRIPTS}/select.ts" "${arguments[@]}"
+
+    # The token would last an hour. Nothing needs it after this step.
+    - name: Revoke the token
+      if: always() && steps.token.outputs.token != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ steps.token.outputs.token }}
+      run: gh api --method DELETE installation/token || echo "::warning title=pr-rebaser::The token of the GitHub App could not be revoked. It expires within an hour."

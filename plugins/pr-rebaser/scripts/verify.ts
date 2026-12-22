@@ -7,7 +7,7 @@
  * What it allows a resolution to change is the content of the files that conflict in a
  * mechanical merge, outside `.github/`. Whether that content is right it cannot tell.
  */
-import { commitFacts, commitsBetween, differingPaths, hasConflictMarkers, isGithubFile, mechanicalMerge, run } from './shared.ts';
+import { commitFacts, commitsBetween, differingPaths, hasConflictMarkers, isGithubFile, mechanicalMerge, run, shownPath } from './shared.ts';
 
 import type { CommitFacts } from './shared.ts';
 
@@ -26,7 +26,7 @@ export type Verified = {
 };
 
 const listed = (files: string[]): string => {
-  const shown = files.slice(0, 10).map((file) => `\`${file}\``).join(', ');
+  const shown = files.slice(0, 10).map((file) => `\`${shownPath(file)}\``).join(', ');
   return files.length <= 10 ? shown : `${shown}, … (${files.length})`;
 };
 

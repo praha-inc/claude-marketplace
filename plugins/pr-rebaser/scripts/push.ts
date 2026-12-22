@@ -5,12 +5,17 @@
  *
  * Usage: node push.ts --data <directory> [--auto-merge keep|disable] [--label <name>]
  *
+ * The label is the one that asks for a pull request to be rebased. The run took it off when
+ * it began, and it is only put on again here, when the pull request was pushed to meanwhile.
+ *
  * It is run in an empty directory, where it makes a repository of its own: nothing a step
  * left in a checkout has a part in what is pushed. The environment names the rest:
  *
- * - `PULL_REQUEST`, `HEAD`, `BASE`: what `actions/rebase` chose, as the workflow passes it on.
- *   Which pull request a resolution is for, and from which commits, is never read from the
- *   data: the job that wrote the data ran code of the dependencies.
+ * - `GITHUB_EVENT_PATH`: the file of the event that started the workflow. Which pull request
+ *   a resolution is for, and which head it starts from, is read there and never from the
+ *   data: the job that wrote the data ran code of the dependencies. The commit of the base
+ *   branch it was rebased onto is the one thing the data names, and it is only taken when it
+ *   is a commit of that branch.
  * - `GH_TOKEN`: a token of the GitHub App. git asks the GitHub CLI for it.
  * - `GIT_USER_NAME`, `GIT_USER_EMAIL`: the identity the commits of the App carry.
  * - `GITHUB_REPOSITORY`, `GITHUB_SERVER_URL`.
@@ -23,7 +28,7 @@ import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { at, BUNDLE_FILE, COMMIT, errorMessage, gaveUpMarker, gh, git, graphql, listAt, main, notice, print, query, readResult, repositoryOf, RESOLVED_REF, run, textAt, warning } from './shared.ts';
+import { at, BUNDLE_FILE, COMMIT, errorMessage, eventPullRequest, gaveUpMarker, gh, git, graphql, listAt, main, notice, print, putLabel, query, readResult, readTask, repositoryOf, RESOLVED_REF, run, sameLabel, shownPath, textAt, warning } from './shared.ts';
 import { verifyResolution } from './verify.ts';
 
 import type { CheckNote, CommitFacts, FileNote } from './shared.ts';
@@ -43,6 +48,7 @@ const PULL_REQUEST = `
         state
         isCrossRepository
         baseRefName
+        baseRef { target { oid } }
         headRefName
         headRefOid
         autoMergeRequest { enabledAt }
@@ -84,6 +90,8 @@ type About = {
   state: string;
   isCrossRepository: boolean;
   baseRefName: string;
+  /** The commit the base branch is at now, or an empty text when the branch is gone. */
+  baseOid: string;
   headRefName: string;
   headRefOid: string;
   autoMerge: boolean;
@@ -105,12 +113,7 @@ process.exitCode = await main(() => {
   if (0 < positionals.length || data === '' || (autoMerge !== 'keep' && autoMerge !== 'disable')) {
     throw new Error('Usage: node push.ts --data <directory> [--auto-merge keep|disable] [--label <name>]');
   }
-  const number = Number(process.env['PULL_REQUEST'] ?? '');
-  const head = process.env['HEAD'] ?? '';
-  const base = process.env['BASE'] ?? '';
-  if (!Number.isInteger(number) || number <= 0 || !COMMIT.test(head) || !COMMIT.test(base)) {
-    throw new Error('Give the action what actions/rebase chose: `pull-request`, a number, and `head` and `base`, two commits.');
-  }
+  const { number, head } = eventPullRequest();
   const { owner, name, full } = repositoryOf();
   const url = `${process.env['GITHUB_SERVER_URL'] ?? 'https://github.com'}/${full}.git`;
 
@@ -123,6 +126,7 @@ process.exitCode = await main(() => {
       // One that does not say where its branch is counts as one of a fork, and is left alone.
       isCrossRepository: at(pullRequest, 'isCrossRepository') !== false,
       baseRefName: textAt(pullRequest, 'baseRefName'),
+      baseOid: textAt(pullRequest, 'baseRef', 'target', 'oid'),
       headRefName: textAt(pullRequest, 'headRefName'),
       headRefOid: textAt(pullRequest, 'headRefOid'),
       autoMerge: typeof at(pullRequest, 'autoMergeRequest', 'enabledAt') === 'string',
@@ -139,27 +143,37 @@ process.exitCode = await main(() => {
   if (about.isCrossRepository) {
     return nothing(`#${number} comes from a fork. Nothing is done about it.`);
   }
-  if (about.state !== 'OPEN' || about.headRefOid !== head) {
-    return nothing(`#${number} was closed or pushed to since the run began. Its resolution is dropped, and the next run looks at it again.`);
+  if (about.state !== 'OPEN') {
+    return nothing(`#${number} is not open any more. Its resolution is dropped.`);
+  }
+  /**
+   * The pull request moved on while the run dealt with it, so what the run has is for a head
+   * that is gone. Nothing is done about it, and the label is put on again, which the run took
+   * off when it began: that starts a run for the pull request as it is now.
+   */
+  const again = (reason: string): number => {
+    if (label === '') {
+      return nothing(reason);
+    }
+    try {
+      putLabel(full, number, label, about.labels.some((entry) => sameLabel(entry, label)));
+    } catch (error) {
+      warning(`The label "${label}" could not be put on #${number} again: ${errorMessage(error)}`);
+      return nothing(reason);
+    }
+    return nothing(`${reason} The label was put on again, and a new run looks at it.`);
+  };
+  if (about.headRefOid !== head) {
+    return again(`#${number} was pushed to since the label was put on. Its resolution is dropped.`);
   }
   const result = readResult(data);
   if (result?.status === 'stale') {
-    return nothing(`Nothing was tried for #${number}: ${result.reason} The next run looks at it again.`);
+    // The label is not put on again for it: that the pull request moved is only believed when this job sees it.
+    return nothing(`Nothing was tried for #${number}: ${result.reason}`);
   }
 
   const comment = (lines: string[]): void => {
     gh(['api', '--method', 'POST', `repos/${owner}/${name}/issues/${number}/comments`, '--input', '-', '--silent'], { input: JSON.stringify({ body: lines.join('\n') }) });
-  };
-  /** The label that asked for the pull request is taken off once the request was dealt with, whichever way. */
-  const removeLabel = (): void => {
-    if (label === '' || !about.labels.includes(label)) {
-      return;
-    }
-    try {
-      gh(['api', '--method', 'DELETE', `repos/${owner}/${name}/issues/${number}/labels/${encodeURIComponent(label)}`, '--silent']);
-    } catch (error) {
-      warning(`The label "${label}" could not be removed from #${number}: ${errorMessage(error)}`);
-    }
   };
   /** Leaves the comment that hands the conflict to a person, with the record that keeps a later run from trying this head again. */
   const giveUp = (reasons: string[], checks: CheckNote[] = []): number => {
@@ -176,7 +190,6 @@ process.exitCode = await main(() => {
       '',
       gaveUpMarker(head),
     ]);
-    removeLabel();
     print({ pushed: false, recorded: true, reasons });
     return 0;
   };
@@ -193,9 +206,28 @@ process.exitCode = await main(() => {
     return giveUp(['解消のジョブの結果に、解消後のコミットが入っていないか、大きすぎます。']);
   }
 
+  // The commit of the base branch the resolution was rebased onto is what the other job says.
+  // It names the pull request and the head it started from as well, and those must be the ones of the event.
+  const task = readTask(data);
+  if (task === null || task.repository !== full || task.pullRequest !== number || task.head !== head) {
+    return giveUp(['解消のジョブの結果が、この PR のこの HEAD のものではありません。'], result.checks);
+  }
+  const { base } = task;
+  if (!COMMIT.test(about.baseOid)) {
+    return giveUp([`ベースブランチ（${code(about.baseRefName)}）がありません。`], result.checks);
+  }
+
   // A repository of its own, with nothing in it but what is fetched here.
   git(['init', '--quiet']);
-  git(['fetch', '--quiet', '--no-tags', url, head, base]);
+  git(['fetch', '--quiet', '--no-tags', url, head, about.baseOid]);
+  // The base branch may have moved on since, so the commit need not be its tip. It must be one of
+  // its commits, and one the pull request lacks: onto a commit it holds already, nothing is rebased.
+  const onBase = run('git', ['fetch', '--quiet', '--no-tags', url, base]).status === 0
+    && run('git', ['merge-base', '--is-ancestor', base, about.baseOid]).status === 0
+    && run('git', ['merge-base', '--is-ancestor', base, head]).status === 1;
+  if (!onBase) {
+    return giveUp([`解消の土台にしたコミットが、ベースブランチ（${code(about.baseRefName)}）にありません。`], result.checks);
+  }
   /** The resolution in the bundle once it passed every check, or why it is not pushed. */
   const checked = (): Verified | string[] => {
     const heads = git(['bundle', 'list-heads', bundle]).split('\n').filter((line) => line !== '');
@@ -266,7 +298,7 @@ process.exitCode = await main(() => {
   if (push.status !== 0) {
     warning(`The push to ${about.headRefName} was refused: ${push.stderr.trim()}`);
     if (read().headRefOid !== head) {
-      return nothing(`#${number} was pushed to while its conflict was resolved. The resolution is dropped, and the next run looks at it again.`);
+      return again(`#${number} was pushed to while its conflict was resolved. The resolution is dropped.`);
     }
     return giveUp(['解消はできましたが、ブランチに push できませんでした（ブランチの保護や、App の権限を確認してください）。'], result.checks);
   }
@@ -280,7 +312,7 @@ process.exitCode = await main(() => {
       : [
           '| コンフリクトしたファイル | どう解消したか |',
           '|--------------------------|----------------|',
-          ...verified.conflicts.map((file) => `| ${code(file)} | ${cell(notes.get(file) ?? '')} |`),
+          ...verified.conflicts.map((file) => `| ${code(shownPath(file)).replaceAll('|', String.raw`\|`)} | ${cell(notes.get(file) ?? '')} |`),
           '',
           '解消で内容が変わったのは、上のファイルだけです。それ以外は、機械的にマージした結果と同じであることを確かめています。',
         ]),
@@ -291,7 +323,6 @@ process.exitCode = await main(() => {
       ? ['auto-merge はオンのままです。チェックが通れば、このままマージされます。解消の内容を先に確認したい場合は、auto-merge をオフにしてください。']
       : []),
   ]);
-  removeLabel();
   print({ pushed: true, pullRequest: number, branch: about.headRefName, head: pushed, commits: verified.commits.length });
   return 0;
 });

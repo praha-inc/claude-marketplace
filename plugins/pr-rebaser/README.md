@@ -59,6 +59,7 @@ So one pull request is rebased at a time, and none while another one is on its w
 - A pull request that is chosen and carries the label already has it taken off and put on again. A run takes the label off as soon as it begins, so one that is still on belongs to a run that has not begun, or never did, and putting it on anew starts one.
 - Turning auto-merge off and on again puts a pull request at the end.
 - Where the default branch requires no check at all, every check counts.
+- A workflow can run more than once for the same commit, when another event starts it again: the base branch of the pull request changes, or a label is put on. GitHub judges a required check by the newest of those runs, and so does this plugin. A check that failed in an older run does not hold the pull request back.
 - A pull request that goes into another branch does not wait in line. Put the label on it yourself.
 
 ### The `rebase` label
@@ -203,6 +204,8 @@ jobs:
       pull-requests: read
       checks: read
       statuses: read
+      # To tell which run of a workflow a check belongs to.
+      actions: read
     steps:
       - name: Choose the next pull request
         uses: praha-inc/claude-marketplace/plugins/pr-rebaser/actions/select@main

@@ -19,11 +19,11 @@
 import { parseArgs } from 'node:util';
 
 import { behindBy, FIELDS, recorded, refresh, toPullRequest } from './pull-request.ts';
-import { carries, decide, summaryOf } from './queue.ts';
+import { carries, decide, failedAmong, summaryOf } from './queue.ts';
 import { addSummary, at, graphql, listAt, main, MAX_PULL_REQUESTS, print, putLabel, query, repositoryOf, setOutput, textAt, warning } from './shared.ts';
 
 import type { Repository } from './pull-request.ts';
-import type { Api, Options, PullRequest } from './queue.ts';
+import type { Api, Check, Options, PullRequest } from './queue.ts';
 
 const LIST = `
   query($owner: String!, $name: String!, $after: String) {
@@ -37,8 +37,24 @@ const LIST = `
   }
 `;
 
-/** The checks of the head of a pull request. `required` is left out of the query when the token may not ask for it. */
-const checksQuery = (required: boolean): string => `
+/** What a query for the checks asks of each one. A part the token may not ask for is left out. */
+type Asked = {
+  /** Whether the base branch requires the check. */
+  required: boolean;
+  /** Which run of which workflow a check run belongs to. */
+  runs: boolean;
+};
+
+/** From everything to the least, in the order they are tried when GitHub refuses a query. */
+const ASKED: Asked[] = [
+  { required: true, runs: true },
+  { required: true, runs: false },
+  { required: false, runs: true },
+  { required: false, runs: false },
+];
+
+/** The checks of the head of a pull request. */
+const checksQuery = ({ required, runs }: Asked): string => `
   query($owner: String!, $name: String!, $number: Int!, $after: String) {
     repository(owner: $owner, name: $name) {
       pullRequest(number: $number) {
@@ -51,7 +67,12 @@ const checksQuery = (required: boolean): string => `
                   pageInfo { hasNextPage endCursor }
                   nodes {
                     __typename
-                    ... on CheckRun { name conclusion ${required ? 'isRequired(pullRequestNumber: $number)' : ''} }
+                    ... on CheckRun {
+                      name
+                      conclusion
+                      ${required ? 'isRequired(pullRequestNumber: $number)' : ''}
+                      ${runs ? 'checkSuite { workflowRun { runNumber workflow { id } } }' : ''}
+                    }
                     ... on StatusContext { context state ${required ? 'isRequired(pullRequestNumber: $number)' : ''} }
                   }
                 }
@@ -101,16 +122,19 @@ const readPullRequests = (repository: Repository): { defaultBranch: string; pull
 };
 
 const api = (repository: Repository & { full: string }, label: string, appToken: string): Api => {
-  /** Whether the token of the job may ask which checks are required. Asked once, and remembered. */
-  let requiredKnown = true;
+  /** The place in `ASKED` of what the token of the job may ask. Found once, and remembered. */
+  let place = 0;
+  /** The place whose shortcomings the log has been told of. */
+  let told = 0;
 
-  const readChecks = (pullRequest: PullRequest, required: boolean): { name: string; failed: boolean; required: boolean }[] | null => {
-    const checks: { name: string; failed: boolean; required: boolean }[] = [];
+  /** Null when GitHub refused the query, which a query that asks less may get around. */
+  const readChecks = (pullRequest: PullRequest, what: Asked): Check[] | null => {
+    const checks: Check[] = [];
     let after: string | null = null;
     for (;;) {
-      const answer = graphql(checksQuery(required), { owner: repository.owner, name: repository.name, number: pullRequest.number, after });
+      const answer = graphql(checksQuery(what), { owner: repository.owner, name: repository.name, number: pullRequest.number, after });
       if (0 < answer.errors.length || answer.data === null) {
-        if (required) {
+        if (what.required || what.runs) {
           return null;
         }
         throw new Error(`GitHub did not name the checks of #${pullRequest.number}: ${answer.errors.join(' / ') || 'no data'}`);
@@ -123,10 +147,13 @@ const api = (repository: Repository & { full: string }, label: string, appToken:
       }
       for (const context of listAt(commit, 'statusCheckRollup', 'contexts', 'nodes')) {
         const isRun = textAt(context, '__typename') === 'CheckRun';
+        const workflow = textAt(context, 'checkSuite', 'workflowRun', 'workflow', 'id');
+        const number = at(context, 'checkSuite', 'workflowRun', 'runNumber');
         checks.push({
           name: textAt(context, isRun ? 'name' : 'context'),
           failed: isRun ? FAILED_CONCLUSIONS.has(textAt(context, 'conclusion')) : FAILED_STATES.has(textAt(context, 'state')),
           required: at(context, 'isRequired') === true,
+          run: what.runs && workflow !== '' && typeof number === 'number' ? { workflow, number } : null,
         });
       }
       const next = at(commit, 'statusCheckRollup', 'contexts', 'pageInfo', 'hasNextPage') === true
@@ -143,17 +170,24 @@ const api = (repository: Repository & { full: string }, label: string, appToken:
     refresh: (number) => refresh(repository, number),
     behindBy: (base, head) => behindBy(repository, base, head),
     failedChecks: (pullRequest) => {
-      let checks = requiredKnown ? readChecks(pullRequest, true) : null;
-      if (checks === null) {
-        if (requiredKnown) {
-          warning('GitHub did not say which checks are required, so every check counts.');
-          requiredKnown = false;
+      for (;;) {
+        const asked = ASKED[place] ?? { required: false, runs: false };
+        const checks = readChecks(pullRequest, asked);
+        if (checks === null) {
+          place += 1;
+          continue;
         }
-        checks = readChecks(pullRequest, false) ?? [];
+        if (told !== place) {
+          told = place;
+          if (!asked.required) {
+            warning('GitHub did not say which checks are required, so every check counts.');
+          }
+          if (!asked.runs) {
+            warning('GitHub did not say which run of a workflow a check belongs to, so a check that failed counts even when a newer run of its workflow replaced it. Give the job the permission `actions: read`.');
+          }
+        }
+        return failedAmong(checks);
       }
-      // Where the base branch requires none, all of them count.
-      const counted = checks.some((check) => check.required) ? checks.filter((check) => check.required) : checks;
-      return [...new Set(counted.filter((check) => check.failed).map((check) => check.name))];
     },
     recorded: (pullRequest, mark) => recorded(repository, pullRequest, mark),
     request: (pullRequest) => putLabel(repository.full, pullRequest.number, label, carries(pullRequest, label), appToken),

@@ -53,6 +53,16 @@ export type Options = {
   dryRun: boolean;
 };
 
+/** A check of the head of a pull request: a job of a workflow, a check run of an App, or a commit status. */
+export type Check = {
+  name: string;
+  failed: boolean;
+  /** Whether the base branch requires it of this pull request. */
+  required: boolean;
+  /** The workflow whose job it is and the number of that run, or null when it is no job of a workflow, or GitHub did not say. */
+  run: { workflow: string; number: number } | null;
+};
+
 /** One line of the summary: a pull request, what state it is in, and what was done about it. */
 export type Row = {
   number: number;
@@ -85,6 +95,30 @@ export const STATES = {
 /** Whether a pull request carries a label. GitHub tells labels apart without regard to case. */
 export const carries = (pullRequest: PullRequest, label: string): boolean => {
   return pullRequest.labels.some((name) => name.toLowerCase() === label.toLowerCase());
+};
+
+/**
+ * The checks GitHub counts. A workflow can run more than once for one commit, when another
+ * event starts it again: the base branch of the pull request changes, or a label is put on.
+ * GitHub judges a required check by the newest run of its workflow, so the jobs of an older
+ * run say nothing, even one that failed.
+ */
+export const currentChecks = (checks: Check[]): Check[] => {
+  const newest = new Map<string, number>();
+  for (const { run } of checks) {
+    if (run !== null) {
+      newest.set(run.workflow, Math.max(newest.get(run.workflow) ?? run.number, run.number));
+    }
+  }
+  return checks.filter(({ run }) => run === null || run.number === newest.get(run.workflow));
+};
+
+/** The names of the checks that failed, among the ones the pull request requires. */
+export const failedAmong = (checks: Check[]): string[] => {
+  const current = currentChecks(checks);
+  // Where the base branch requires none, all of them count.
+  const counted = current.some((check) => check.required) ? current.filter((check) => check.required) : current;
+  return [...new Set(counted.filter((check) => check.failed).map((check) => check.name))];
 };
 
 /** The pull requests that wait to merge into the default branch, in the order they were asked to. */

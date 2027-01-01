@@ -8,7 +8,7 @@
     "lint:type": "tsc --noEmit"
   },
   "devDependencies": {
-    "@praha/oxlint-config-standard": "1.0.3",
+    "@praha/oxlint-config-standard": "1.1.0",
     "@tsconfig/strictest": "2.0.9",
     "@types/node": "26.6.12",
     "oxlint": "1.99.0",
